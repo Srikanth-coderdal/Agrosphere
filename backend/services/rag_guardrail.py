@@ -49,7 +49,7 @@ LAYER1_TOTAL_BUDGET_SECONDS: float = 12.0
 # Layer 2 (Ollama Low-RAM Fallback) configuration: qwen2.5-coder:1.5b, num_ctx=2048, 5s timeout
 DEFAULT_OLLAMA_MODEL = "qwen2.5-coder:1.5b"
 OLLAMA_NUM_CTX = 2048
-OLLAMA_TIMEOUT_SECONDS: float = float(getattr(settings, "OLLAMA_TIMEOUT_SECONDS", 5.0))
+OLLAMA_TIMEOUT_SECONDS: float = float(getattr(settings, "OLLAMA_TIMEOUT_SECONDS", 45.0))
 
 # Layer 0 (Cache) bounded size to keep RAM footprint negligible (< 1 MB)
 MAX_CACHE_ENTRIES = 256
@@ -999,8 +999,7 @@ async def call_ollama_secondary(
     weather_summary: Optional[WeatherSummary] = None,
     timeout_seconds: Optional[float] = None,
 ) -> VerifiedDiagnosticResponse:
-    """Layer 2: Query local Ollama model (default qwen2.5-coder:1.5b) with strict num_ctx=2048
-    to keep RAM < 1.2 GB and a hard 5-second timeout."""
+    """Layer 2: Query local Ollama model (qwen2.5-coder:1.5b) on CPU."""
     ollama_base_url = os.getenv(
         "OLLAMA_BASE_URL",
         getattr(settings, "OLLAMA_BASE_URL", "http://localhost:11434"),
@@ -1013,13 +1012,12 @@ async def call_ollama_secondary(
         int(os.getenv("OLLAMA_NUM_CTX", getattr(settings, "OLLAMA_NUM_CTX", OLLAMA_NUM_CTX))),
         OLLAMA_NUM_CTX,
     )
-    effective_timeout = min(
-        float(
-            timeout_seconds
-            if timeout_seconds is not None
-            else os.getenv("OLLAMA_TIMEOUT_SECONDS", getattr(settings, "OLLAMA_TIMEOUT_SECONDS", OLLAMA_TIMEOUT_SECONDS))
-        ),
-        5.0,
+    
+    # Allow 45s for CPU inference
+    effective_timeout = float(
+        timeout_seconds
+        if timeout_seconds is not None
+        else os.getenv("OLLAMA_TIMEOUT_SECONDS", getattr(settings, "OLLAMA_TIMEOUT_SECONDS", OLLAMA_TIMEOUT_SECONDS))
     )
 
     payload = {
@@ -1027,14 +1025,17 @@ async def call_ollama_secondary(
         "prompt": prompt,
         "stream": False,
         "format": "json",
+        "keep_alive": "15m",  # Keep model resident in RAM
         "options": {
             "num_ctx": num_ctx,
+            "num_predict": 400,  # Cap output tokens for faster completion
             "temperature": 0.1,
         },
     }
 
     async def _do_ollama_request() -> Dict[str, Any]:
-        async with httpx.AsyncClient(timeout=effective_timeout) as client:
+        client_timeout = httpx.Timeout(effective_timeout, connect=5.0)
+        async with httpx.AsyncClient(timeout=client_timeout) as client:
             resp = await client.post(f"{ollama_base_url}/api/generate", json=payload)
             resp.raise_for_status()
             return resp.json()
@@ -1609,9 +1610,10 @@ async def apply_guardrail(
             )
             return ollama_resp
         except Exception as layer2_exc:
+            err_desc = f"{type(layer2_exc).__name__}: {layer2_exc}".strip(": ")
             logger.warning(
                 "Layer 2 (Ollama local fallback) unavailable or timed out (%s). Failing over to Layer 3 (Extractive RAG).",
-                layer2_exc,
+                err_desc,
             )
 
         # ── LAYER 3: Deterministic Extractive Answer (No LLM) ─────────────────
