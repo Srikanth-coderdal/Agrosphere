@@ -338,7 +338,7 @@ def test_layer2_ollama_fallback_uses_qwen_and_num_ctx_2048(monkeypatch):
     sent_json = captured_ollama_payload["json"]
     assert sent_json["model"] == "qwen2.5-coder:1.5b"
     assert sent_json["options"]["num_ctx"] == 2048
-    assert captured_ollama_payload["timeout"] <= 5.0
+    assert getattr(captured_ollama_payload["timeout"], "read", captured_ollama_payload["timeout"]) <= 5.0
     assert "[doc_7]" in sent_json["prompt"]
     assert "Alternaria solani" in sent_json["prompt"]
     # Verify chemical hallucination stripping still protects Layer 2 output
