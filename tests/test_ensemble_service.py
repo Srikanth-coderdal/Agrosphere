@@ -16,7 +16,7 @@ if str(BACKEND_DIR) not in sys.path:
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from app.services.ensemble_service import (
+from services.ensemble_service import (
     HIGH_CONFIDENCE_THRESHOLD,
     LOW_CONFIDENCE_OOD_THRESHOLD,
     OOD_ABSTAIN_LABEL,
