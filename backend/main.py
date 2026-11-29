@@ -22,6 +22,7 @@ from models.user import ConsentedUpload, User
 from routers import auth, irrigation, urban_gardening, yield_estimator
 from schemas.diagnostic import VerifiedDiagnosticResponse, WeatherSummary
 from services.auth_service import get_current_user
+from services.ensemble_service import get_local_classifier
 from services.quota_manager import enforce_user_daily_scan_limit
 from services.rag_guardrail import apply_guardrail
 from services.upload_security import (
@@ -36,10 +37,11 @@ from sqlalchemy.orm import Session
 # Ensure tables exist even when TestClient is used without lifespan context
 Base.metadata.create_all(bind=engine)
 
-# ── DB table auto-creation on startup ─────────────────────────────────────────
+# ── DB table auto-creation & ONNX classifier pre-load on startup ──────────────
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    app.state.onnx_classifier_ready = get_local_classifier().is_ready()
     yield
 
 
@@ -72,6 +74,7 @@ async def health_check():
     return {
         "status": "healthy",
         "gemini_api_key_configured": bool(settings.GEMINI_API_KEY),
+        "onnx_classifier_ready": get_local_classifier().is_ready(),
     }
 
 
