@@ -566,68 +566,95 @@ export default function ScanPage() {
             </div>
           )}
 
-          {scanResult && badge && (
-            <div className="flex flex-col gap-5">
-              {/* ── Prominent Degraded Fallback Status Banner (Task 4) ── */}
-              {/* e.g. "Generated via offline extractive backup" when degraded: true */}
-              <DegradedStatusBanner
-                degraded={scanResult.degraded}
-                servedBy={scanResult.served_by}
-                language={language}
-              />
+          {scanResult && badge && (() => {
+            const isDegradedDiagnosis =
+              scanResult.served_by === "extractive_rag" ||
+              scanResult.served_by === "secondary_local";
 
-              {/* ── Status badge ── */}
-              <div className="flex items-center justify-between rounded-2xl border px-5 py-4 shadow-sm"
-                style={{ borderColor: badge.color + "33", background: badge.bg }}>
-                <div className="flex flex-col gap-0.5">
-                  <span className="text-xs font-semibold uppercase tracking-widest" style={{ color: badge.color, opacity: 0.7 }}>
-                    {msg.scan.healthStatus}
-                  </span>
-                  <span className="text-xl font-extrabold" style={{ color: badge.color }}>
-                    {badge.icon} {badge.label}
-                  </span>
-                </div>
-                <span
-                  className="rounded-xl px-3 py-1.5 text-sm font-bold"
-                  style={{ background: badge.color, color: "#fff" }}
-                >
-                  {scanResult.confidence_score}% confident
-                </span>
-              </div>
+            return (
+              <div className="flex flex-col gap-5">
+                {/* ── Prominent Degraded Fallback Status Banner (Task 4) ── */}
+                {/* e.g. "Generated via offline extractive backup" when degraded: true */}
+                <DegradedStatusBanner
+                  degraded={scanResult.degraded}
+                  servedBy={scanResult.served_by}
+                  language={language}
+                />
 
-              {/* ── Disease name + confidence bar ── */}
-              <div className="flex flex-col gap-2 rounded-2xl border px-5 py-4 shadow-sm bg-white"
-                style={{ borderColor: "color-mix(in srgb,var(--primary) 15%,transparent)" }}>
-                <p className="text-xs font-semibold uppercase tracking-widest" style={{ color: "var(--primary)", opacity: 0.7 }}>
-                  {msg.scan.identifiedCondition}
-                </p>
-                <p className="text-lg font-bold leading-snug text-slate-900">
-                  {scanResult.disease_name}
-                </p>
-                {/* Confidence bar */}
-                <div className="mt-1 flex items-center gap-3">
-                  <div className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-slate-200">
-                    <div
-                      className="h-full rounded-full transition-all duration-700"
-                      style={{
-                        width: `${scanResult.confidence_score}%`,
-                        background: confidenceColor(scanResult.confidence_score),
-                      }}
-                      role="progressbar"
-                      aria-valuenow={scanResult.confidence_score}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-label={`Confidence score: ${scanResult.confidence_score}%`}
-                    />
+                {/* ── Status badge (hidden for degraded extractive_rag / secondary_local) ── */}
+                {!isDegradedDiagnosis && (
+                  <div
+                    className="flex items-center justify-between rounded-2xl border px-5 py-4 shadow-sm"
+                    style={{ borderColor: badge.color + "33", background: badge.bg }}
+                  >
+                    <div className="flex flex-col gap-0.5">
+                      <span
+                        className="text-xs font-semibold uppercase tracking-widest"
+                        style={{ color: badge.color, opacity: 0.7 }}
+                      >
+                        {msg.scan.healthStatus}
+                      </span>
+                      <span className="text-xl font-extrabold" style={{ color: badge.color }}>
+                        {badge.icon} {badge.label}
+                      </span>
+                    </div>
+                    <span
+                      className="rounded-xl px-3 py-1.5 text-sm font-bold"
+                      style={{ background: badge.color, color: "#fff" }}
+                    >
+                      {scanResult.confidence_score}% confident
+                    </span>
                   </div>
-                  <span className="w-10 text-right text-xs font-bold tabular-nums"
-                    style={{ color: confidenceColor(scanResult.confidence_score) }}>
-                    {scanResult.confidence_score}%
-                  </span>
+                )}
+
+                {/* ── Disease name + confidence bar ── */}
+                <div
+                  className="flex flex-col gap-2 rounded-2xl border px-5 py-4 shadow-sm bg-white"
+                  style={{ borderColor: "color-mix(in srgb,var(--primary) 15%,transparent)" }}
+                >
+                  <p
+                    className="text-xs font-semibold uppercase tracking-widest"
+                    style={{ color: "var(--primary)", opacity: 0.7 }}
+                  >
+                    {isDegradedDiagnosis ? "Possible condition" : msg.scan.identifiedCondition}
+                  </p>
+                  <p className="text-lg font-bold leading-snug text-slate-900">
+                    {scanResult.disease_name}
+                  </p>
+                  {isDegradedDiagnosis && (
+                    <p className="mt-0.5 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs font-medium text-amber-900">
+                      Possible match from the manual, based on your notes. This is not a diagnosis of your photo.
+                    </p>
+                  )}
+                  {/* Confidence bar (hidden for degraded extractive_rag / secondary_local) */}
+                  {!isDegradedDiagnosis && (
+                    <div className="mt-1 flex items-center gap-3">
+                      <div className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-slate-200">
+                        <div
+                          className="h-full rounded-full transition-all duration-700"
+                          style={{
+                            width: `${scanResult.confidence_score}%`,
+                            background: confidenceColor(scanResult.confidence_score),
+                          }}
+                          role="progressbar"
+                          aria-valuenow={scanResult.confidence_score}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-label={`Confidence score: ${scanResult.confidence_score}%`}
+                        />
+                      </div>
+                      <span
+                        className="w-10 text-right text-xs font-bold tabular-nums"
+                        style={{ color: confidenceColor(scanResult.confidence_score) }}
+                      >
+                        {scanResult.confidence_score}%
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </section>
       </div>
 

@@ -1089,11 +1089,72 @@ _KNOWN_CHEMICALS: Tuple[str, ...] = (
 )
 
 
+def _clean_chunk_text_headers(chunk_text: str) -> str:
+    """
+    Remove page headers, running titles, page numbers, and cross-page references
+    from manual chunk text while strictly preserving agronomic sentences, dosages, and PHI.
+    For example, removes:
+    - '315 DISEASES OF TOMATO (refer previous page for ...'
+    - 'DISEASES OF TOMATO'
+    - Standalone numbers like '315' or 'Page 315'
+    """
+    cleaned_lines: List[str] = []
+    for line in chunk_text.splitlines():
+        trimmed = line.strip()
+        if not trimmed:
+            continue
+
+        # 1. Standalone page numbers or 'Page 123'
+        if re.match(r"^(?:page|pg\.?)?\s*\d{1,4}\s*$", trimmed, re.IGNORECASE):
+            continue
+
+        # 2. Running titles starting with a page number, e.g. '315 DISEASES OF TOMATO...'
+        if re.match(r"^\d{1,4}\s+.*(?:diseases\s+of|horticultural|crops?|university|manual|refer.*page)", trimmed, re.IGNORECASE):
+            continue
+
+        # 3. Running title lines that are all-caps with page number or 'DISEASES OF <CROP>'
+        if re.match(r"^(?:[A-Z\s\-/()]{4,}\s+\d{1,4}|\d{1,4}\s+[A-Z\s\-/()]{4,})$", trimmed):
+            continue
+        if re.match(r"^(?:DISEASES\s+OF\s+[A-Z\s]+|MAJOR\s+DISEASES(?:\s+OF\s+[A-Z\s]+)?|HORTICULTURAL\s+CROPS)$", trimmed, re.IGNORECASE):
+            continue
+
+        # 4. Strip inline running header prefix if present on a content line
+        # e.g. "315 DISEASES OF TOMATO (refer previous page for symptoms) Management: ..."
+        trimmed = re.sub(
+            r"^\d{1,4}\s+DISEASES\s+OF\s+[A-Za-z\s]+(?:\([^)]*\))?\s*",
+            "",
+            trimmed,
+            flags=re.IGNORECASE,
+        )
+
+        # 5. Remove parenthetical page references like "(refer previous page for ...)"
+        trimmed = re.sub(
+            r"\(\s*refer\s+(?:to\s+)?(?:the\s+)?(?:previous|next)?\s*page[^)]*\)",
+            "",
+            trimmed,
+            flags=re.IGNORECASE,
+        )
+        trimmed = re.sub(
+            r"\(\s*refer\s+previous\s+page.*?\)?",
+            "",
+            trimmed,
+            flags=re.IGNORECASE,
+        )
+        trimmed = re.sub(r"\(\s*contd\.?[^)]*\)", "", trimmed, flags=re.IGNORECASE)
+
+        trimmed = trimmed.strip(" -:")
+        if trimmed:
+            cleaned_lines.append(trimmed)
+
+    return "\n".join(cleaned_lines)
+
+
 def _extract_disease_name_from_chunk(
     chunk_text: str, crop_type: str, farmer_comment: Optional[str]
 ) -> str:
     """Deterministically extract Disease Name from the top retrieved chunk."""
-    lines = [line.strip() for line in chunk_text.splitlines() if line.strip()]
+    cleaned = _clean_chunk_text_headers(chunk_text)
+    lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
 
     # Pattern 1: Numbered disease header in TNAU manual, e.g. "1. Anthracnose :Colletotrichum gloeosporioides"
     for line in lines:
@@ -1104,13 +1165,13 @@ def _extract_disease_name_from_chunk(
             return f"{disease_title} ({causal_agent})"
 
         m2 = re.match(r"^\d+\.\s*([A-Za-z][A-Za-z0-9\s\-/()]{2,60})$", line)
-        if m2 and "management" not in line.lower():
+        if m2 and "management" not in line.lower() and not re.search(r"diseases\s+of", line, re.IGNORECASE):
             return m2.group(1).strip()
 
     # Pattern 2: Explicit "Disease: <name>" or "<Disease> caused by <Pathogen>"
     m_caused = re.search(
         r"([A-Z][A-Za-z\s\-]{2,35}(?:blight|wilt|rot|mildew|spot|mosaic|curl|anthracnose|rust|smut|scab|canker|damping[\s\-]off))\s*(?:\(|:|caused\s+by\s+)([A-Z][a-z]+\s+[a-z]+)?",
-        chunk_text,
+        cleaned,
         flags=re.IGNORECASE,
     )
     if m_caused:
@@ -1119,7 +1180,7 @@ def _extract_disease_name_from_chunk(
         return f"{d_name} ({pathogen})" if pathogen else d_name
 
     # Pattern 3: Check known disease synonym groups in chunk text or farmer_comment
-    combined = f"{chunk_text} {farmer_comment or ''}"
+    combined = f"{cleaned} {farmer_comment or ''}"
     for canonical_id, phrases in _DISEASE_SYNONYM_GROUPS.items():
         for phrase in phrases:
             if phrase in combined.lower():
@@ -1128,7 +1189,12 @@ def _extract_disease_name_from_chunk(
 
     # Fallback: use crop_type + first descriptive header line
     for line in lines:
-        if not re.match(r"^\d+$", line) and len(line) > 5 and "dr." not in line.lower():
+        if (
+            not re.match(r"^\d+$", line)
+            and len(line) > 5
+            and "dr." not in line.lower()
+            and not re.search(r"\b(?:diseases\s+of|refer.*page)\b", line, re.IGNORECASE)
+        ):
             cleaned_line = re.sub(r"\s+", " ", line).strip(" .:-")
             if len(cleaned_line) <= 80:
                 return f"{crop_type} — {cleaned_line}" if crop_type.lower() not in cleaned_line.lower() else cleaned_line
@@ -1200,7 +1266,8 @@ def _extract_dosages_from_chunk(
 
 def _extract_treatment_sentences(chunk_text: str, dosages: List[SafeDosage]) -> str:
     """Extract actionable treatment & dosage sentences from the top chunk."""
-    normalized = re.sub(r"\s+", " ", chunk_text).strip()
+    cleaned = _clean_chunk_text_headers(chunk_text)
+    normalized = re.sub(r"\s+", " ", cleaned).strip()
     sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", normalized) if s.strip()]
 
     action_keywords = (
@@ -1209,7 +1276,9 @@ def _extract_treatment_sentences(chunk_text: str, dosages: List[SafeDosage]) -> 
         "pseudomonas", "trichoderma", "neem", "remove", "sanitation", "prun",
     )
     matched_sentences = [
-        s for s in sentences if any(kw in s.lower() for kw in action_keywords)
+        s for s in sentences
+        if any(kw in s.lower() for kw in action_keywords)
+        and not re.search(r"\b(?:diseases\s+of|refer.*page)\b", s, re.IGNORECASE)
     ]
 
     if matched_sentences:
@@ -1225,7 +1294,7 @@ def _extract_treatment_sentences(chunk_text: str, dosages: List[SafeDosage]) -> 
         if dosage_summary.lower() not in treatment_text.lower():
             treatment_text = f"{treatment_text} Verified Dosages: {dosage_summary}."
 
-    return treatment_text
+    return " ".join(treatment_text.splitlines()).strip()
 
 
 def build_extractive_rag_answer(
@@ -1252,24 +1321,31 @@ def build_extractive_rag_answer(
 
     citation_ids = [cid for cid, _, _ in scored_chunks]
 
+    cleaned_top_chunk_text = _clean_chunk_text_headers(top_chunk_text)
+    effective_chunk_text = cleaned_top_chunk_text if cleaned_top_chunk_text.strip() else top_chunk_text
+
     # 1. Disease Name
-    disease_name = _extract_disease_name_from_chunk(top_chunk_text, crop_type, farmer_comment)
+    disease_name = " ".join(
+        _extract_disease_name_from_chunk(effective_chunk_text, crop_type, farmer_comment).splitlines()
+    ).strip()
 
     # 2. Pre-Harvest Interval (PHI) — strictly extracted from text, never guessed
-    explicit_phi = _extract_explicit_phi_from_context(top_chunk_text)
+    explicit_phi = _extract_explicit_phi_from_context(effective_chunk_text)
     if explicit_phi is not None:
         phi_display = f"{explicit_phi} days"
     else:
         phi_display = "Not explicitly stated in source manual (null) — confirm with local agriculture officer before harvest"
 
     # 3. Treatment & Dosage
-    safe_dosages = _extract_dosages_from_chunk(top_chunk_text, explicit_phi)
-    treatment_and_dosage = _extract_treatment_sentences(top_chunk_text, safe_dosages)
+    safe_dosages = _extract_dosages_from_chunk(effective_chunk_text, explicit_phi)
+    treatment_and_dosage = " ".join(
+        _extract_treatment_sentences(effective_chunk_text, safe_dosages).splitlines()
+    ).strip()
 
     # 4. Source Citation
     source_citation = f"[{top_chunk_id}] TNAU Major Diseases of Horticultural Crops Manual"
 
-    # Assemble diagnosis using the exact required 4-field template
+    # Assemble diagnosis using the exact required 4-field template on separate lines
     templated_diagnosis = (
         f"Disease Name: {disease_name}\n"
         f"Treatment & Dosage: {treatment_and_dosage} [{top_chunk_id}]\n"
