@@ -47,7 +47,6 @@ HEAVY_REQUEST_SEMAPHORE = asyncio.Semaphore(MAX_CONCURRENT_HEAVY_REQUESTS)
 
 _TABLES_ENSURED = False
 _STATE_LOCK = threading.Lock()
-_LAST_PYTEST_NODE: Optional[str] = None
 
 
 def _ensure_tables() -> None:
@@ -177,7 +176,6 @@ class QuotaLedger:
         now: Optional[datetime] = None,
     ) -> Dict[str, Any]:
         """Increment both the daily and per-minute counters in memory and SQLite."""
-        _sync_pytest_isolation()
         dt = now or _utc_now()
         d_key = _day_bucket_key(dt)
         m_key = _minute_bucket_key(dt)
@@ -196,7 +194,6 @@ class QuotaLedger:
         now: Optional[datetime] = None,
     ) -> Tuple[int, int]:
         """Return (daily_calls, minute_calls) for the current UTC day and minute."""
-        _sync_pytest_isolation()
         dt = now or _utc_now()
         d_key = _day_bucket_key(dt)
         m_key = _minute_bucket_key(dt)
@@ -254,7 +251,6 @@ class QuotaLedger:
         now: Optional[datetime] = None,
     ) -> None:
         """Directly set daily/minute call counts and limits (useful for testing and admin controls)."""
-        _sync_pytest_isolation()
         dt = now or _utc_now()
         if daily_limit is not None:
             self.daily_limit = int(daily_limit)
@@ -304,7 +300,6 @@ class UserScanRateLimiter:
         db: Optional[Session] = None,
         now: Optional[datetime] = None,
     ) -> int:
-        _sync_pytest_isolation()
         day_str = _raw_day_str(now)
         key = (int(user_id), day_str)
 
@@ -341,7 +336,6 @@ class UserScanRateLimiter:
         now: Optional[datetime] = None,
     ) -> int:
         """Check whether user has remaining daily scan quota; increment if allowed, or raise HTTP 429."""
-        _sync_pytest_isolation()
         dt = now or _utc_now()
         day_str = _raw_day_str(dt)
         key = (int(user_id), day_str)
@@ -478,7 +472,6 @@ class GeminiCircuitBreaker:
 
     @property
     def state(self) -> str:
-        _sync_pytest_isolation()
         with _STATE_LOCK:
             if self._state == "OPEN" and self.opened_at is not None:
                 elapsed = self._clock() - self.opened_at
@@ -498,7 +491,6 @@ class GeminiCircuitBreaker:
         - In HALF_OPEN state (>= 60s since trip): allows exactly ONE single probe request (True, True),
           while diverting any concurrent requests (False, False) until the probe finishes.
         """
-        _sync_pytest_isolation()
         with _STATE_LOCK:
             if self._state == "OPEN" and self.opened_at is not None:
                 elapsed = self._clock() - self.opened_at
@@ -519,7 +511,6 @@ class GeminiCircuitBreaker:
 
     def record_success(self) -> None:
         """Record a successful Gemini call, closing the circuit and resetting failure counters."""
-        _sync_pytest_isolation()
         with _STATE_LOCK:
             if self._state in ("OPEN", "HALF_OPEN"):
                 logger.info("Circuit breaker probe succeeded; resetting state to CLOSED.")
@@ -531,7 +522,6 @@ class GeminiCircuitBreaker:
     def record_failure(self, exc: Optional[BaseException] = None, status_code: Optional[int] = None) -> str:
         """Record an error from Gemini. Trips the circuit breaker after 3 consecutive 429/503 errors,
         or immediately re-trips if a HALF_OPEN probe fails."""
-        _sync_pytest_isolation()
         is_429_503 = status_code in (429, 503) or (exc is not None and is_gemini_429_or_503(exc))
 
         with _STATE_LOCK:
@@ -573,7 +563,6 @@ class GeminiCircuitBreaker:
             return max(0.0, remaining)
 
     def reset(self) -> None:
-        _mark_pytest_node_synced()
         with _STATE_LOCK:
             self.failure_threshold = CIRCUIT_BREAKER_FAILURE_THRESHOLD
             self.cooldown_seconds = CIRCUIT_BREAKER_COOLDOWN_SECONDS
@@ -590,29 +579,6 @@ user_scan_limiter = UserScanRateLimiter()
 circuit_breaker = GeminiCircuitBreaker()
 
 
-def _mark_pytest_node_synced() -> None:
-    global _LAST_PYTEST_NODE
-    current = os.environ.get("PYTEST_CURRENT_TEST")
-    if current:
-        _LAST_PYTEST_NODE = current.split(" (")[0]
-
-
-def _sync_pytest_isolation() -> None:
-    """Automatically reset in-memory/SQLite test state when pytest moves to a new test function,
-    while preserving all state across multiple calls within the same test function."""
-    global _LAST_PYTEST_NODE
-    current = os.environ.get("PYTEST_CURRENT_TEST")
-    if current:
-        node_id = current.split(" (")[0]
-        if _LAST_PYTEST_NODE is not None and _LAST_PYTEST_NODE != node_id:
-            _LAST_PYTEST_NODE = node_id
-            quota_ledger.reset()
-            user_scan_limiter.reset()
-            circuit_breaker.reset()
-            return
-        _LAST_PYTEST_NODE = node_id
-
-
 def enforce_user_daily_scan_limit(
     user_id: int,
     db: Optional[Session] = None,
@@ -624,6 +590,9 @@ def enforce_user_daily_scan_limit(
 
 def reset_all_quotas_and_breakers(db: Optional[Session] = None) -> None:
     """Reset QuotaLedger, UserScanRateLimiter, and GeminiCircuitBreaker."""
+    quota_ledger.reset(db=db)
+    user_scan_limiter.reset(db=db)
+    circuit_breaker.reset()
     quota_ledger.reset(db=db)
     user_scan_limiter.reset(db=db)
     circuit_breaker.reset()

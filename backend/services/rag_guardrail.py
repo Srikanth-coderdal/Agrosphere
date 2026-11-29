@@ -8,6 +8,7 @@ import math
 import os
 import random
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -46,10 +47,14 @@ GEMINI_MAX_RETRIES: int = int(getattr(settings, "GEMINI_MAX_RETRIES", 2))
 MAX_SINGLE_WAIT_SECONDS: float = 3.0
 LAYER1_TOTAL_BUDGET_SECONDS: float = 12.0
 
+# Combined fallback deadline budget across Layers 1 + 2
+FALLBACK_TOTAL_DEADLINE_SECONDS: float = float(getattr(settings, "FALLBACK_TOTAL_DEADLINE_SECONDS", 15.0))
+
 # Layer 2 (Ollama Low-RAM Fallback) configuration: qwen2.5-coder:1.5b, num_ctx=2048, 5s timeout
 DEFAULT_OLLAMA_MODEL = "qwen2.5-coder:1.5b"
 OLLAMA_NUM_CTX = 2048
-OLLAMA_TIMEOUT_SECONDS: float = float(getattr(settings, "OLLAMA_TIMEOUT_SECONDS", 45.0))
+OLLAMA_TIMEOUT_SECONDS: float = float(getattr(settings, "OLLAMA_TIMEOUT_SECONDS", 5.0))
+OLLAMA_ENABLED: bool = getattr(settings, "OLLAMA_ENABLED", False)
 
 # Layer 0 (Cache) bounded size to keep RAM footprint negligible (< 1 MB)
 MAX_CACHE_ENTRIES = 256
@@ -331,20 +336,6 @@ class _CacheEntry:
 
 
 _ANSWER_CACHE: "OrderedDict[Tuple[str, str, str, str], _CacheEntry]" = OrderedDict()
-_LAST_PYTEST_NODE: Optional[str] = None
-
-
-def _sync_pytest_isolation() -> None:
-    """Reset cache automatically when pytest transitions between separate test functions,
-    while preserving cache across multiple calls within the same test function."""
-    global _LAST_PYTEST_NODE
-    current = os.environ.get("PYTEST_CURRENT_TEST")
-    if current:
-        # Strip phase suffix like ' (setup)', ' (call)', ' (teardown)'
-        node_id = current.split(" (")[0]
-        if _LAST_PYTEST_NODE is not None and _LAST_PYTEST_NODE != node_id:
-            _ANSWER_CACHE.clear()
-        _LAST_PYTEST_NODE = node_id
 
 
 def clear_answer_cache() -> None:
@@ -499,7 +490,6 @@ def get_cached_answer(
     weather_summary: Optional[WeatherSummary] = None,
 ) -> Optional[VerifiedDiagnosticResponse]:
     """Layer 0: Check exact and semantic cache for matching (crop, disease, language, weather_band)."""
-    _sync_pytest_isolation()
     crop_norm, disease_norm = _extract_crop_and_disease(crop_type, disease_or_comment)
     lang_norm = (language or "en").strip().lower()
     w_band = (weather_band or "none").strip().lower()
@@ -586,7 +576,6 @@ def store_cached_answer(
     if not response.is_verified or response.served_by == "refusal" or response.is_refusal:
         return
 
-    _sync_pytest_isolation()
     crop_norm, disease_norm = _extract_crop_and_disease(crop_type, disease_or_comment)
     lang_norm = (language or "en").strip().lower()
     w_band = (weather_band or "none").strip().lower()
@@ -1000,6 +989,13 @@ async def call_ollama_secondary(
     timeout_seconds: Optional[float] = None,
 ) -> VerifiedDiagnosticResponse:
     """Layer 2: Query local Ollama model (qwen2.5-coder:1.5b) on CPU."""
+    ollama_enabled = os.getenv(
+        "OLLAMA_ENABLED",
+        str(getattr(settings, "OLLAMA_ENABLED", OLLAMA_ENABLED)),
+    ).lower() in ("true", "1", "yes")
+    if not ollama_enabled:
+        raise RuntimeError("Ollama secondary fallback is disabled (OLLAMA_ENABLED=false).")
+
     ollama_base_url = os.getenv(
         "OLLAMA_BASE_URL",
         getattr(settings, "OLLAMA_BASE_URL", "http://localhost:11434"),
@@ -1013,7 +1009,6 @@ async def call_ollama_secondary(
         OLLAMA_NUM_CTX,
     )
     
-    # Allow 45s for CPU inference
     effective_timeout = float(
         timeout_seconds
         if timeout_seconds is not None
@@ -1034,7 +1029,7 @@ async def call_ollama_secondary(
     }
 
     async def _do_ollama_request() -> Dict[str, Any]:
-        client_timeout = httpx.Timeout(effective_timeout, connect=5.0)
+        client_timeout = httpx.Timeout(effective_timeout, connect=min(effective_timeout, 5.0))
         async with httpx.AsyncClient(timeout=client_timeout) as client:
             resp = await client.post(f"{ollama_base_url}/api/generate", json=payload)
             resp.raise_for_status()
@@ -1639,8 +1634,17 @@ async def apply_guardrail(
         )
 
         # ── LAYER 1: Gemini Primary (Protected by Circuit Breaker) ────────────
+        pipeline_start = time.monotonic()
+        fallback_deadline = float(
+            os.getenv(
+                "FALLBACK_TOTAL_DEADLINE_SECONDS",
+                getattr(settings, "FALLBACK_TOTAL_DEADLINE_SECONDS", FALLBACK_TOTAL_DEADLINE_SECONDS),
+            )
+        )
+
         cb_allowed, cb_is_probe = circuit_breaker.allow_request()
-        if cb_allowed:
+        elapsed_before_l1 = time.monotonic() - pipeline_start
+        if cb_allowed and (fallback_deadline - elapsed_before_l1) > 0.0:
             try:
                 gemini_resp = await call_gemini_primary(
                     image_bytes=image_bytes,
@@ -1663,33 +1667,56 @@ async def apply_guardrail(
             except Exception as layer1_exc:
                 logger.warning("Layer 1 (Gemini) unavailable (%s). Failing over to Layer 2 (Ollama).", layer1_exc)
         else:
-            logger.warning(
-                "Circuit breaker is OPEN (%.1fs remaining until probe); diverting directly to Layer 2/Layer 3.",
-                circuit_breaker.seconds_until_probe(),
-            )
+            if not cb_allowed:
+                logger.warning(
+                    "Circuit breaker is OPEN (%.1fs remaining until probe); diverting directly to Layer 2/Layer 3.",
+                    circuit_breaker.seconds_until_probe(),
+                )
 
-        # ── LAYER 2: Low-RAM Local Fallback (Ollama qwen2.5-coder:1.5b, <=5s) ─
-        try:
-            ollama_resp = await call_ollama_secondary(
-                prompt=prompt,
-                scored_chunks=scored_chunks,
-                citation_ids=citation_ids,
-                weather_summary=weather_summary,
-            )
-            store_cached_answer(
-                crop_type=effective_crop_type,
-                disease_or_comment=farmer_comment,
-                language=language,
-                weather_band=computed_w_band,
-                response=ollama_resp,
-                image_hash=image_hash,
-            )
-            return ollama_resp
-        except Exception as layer2_exc:
-            err_desc = f"{type(layer2_exc).__name__}: {layer2_exc}".strip(": ")
+        # ── LAYER 2: Low-RAM Local Fallback (Ollama qwen2.5-coder:1.5b) ────────
+        ollama_enabled = os.getenv(
+            "OLLAMA_ENABLED",
+            str(getattr(settings, "OLLAMA_ENABLED", OLLAMA_ENABLED)),
+        ).lower() in ("true", "1", "yes")
+
+        elapsed_so_far = time.monotonic() - pipeline_start
+        remaining_budget = max(0.0, fallback_deadline - elapsed_so_far)
+
+        if ollama_enabled and remaining_budget > 0.0:
+            try:
+                effective_ollama_timeout = min(
+                    remaining_budget,
+                    float(getattr(settings, "OLLAMA_TIMEOUT_SECONDS", OLLAMA_TIMEOUT_SECONDS)),
+                )
+                ollama_resp = await call_ollama_secondary(
+                    prompt=prompt,
+                    scored_chunks=scored_chunks,
+                    citation_ids=citation_ids,
+                    weather_summary=weather_summary,
+                    timeout_seconds=effective_ollama_timeout,
+                )
+                store_cached_answer(
+                    crop_type=effective_crop_type,
+                    disease_or_comment=farmer_comment,
+                    language=language,
+                    weather_band=computed_w_band,
+                    response=ollama_resp,
+                    image_hash=image_hash,
+                )
+                return ollama_resp
+            except Exception as layer2_exc:
+                err_desc = f"{type(layer2_exc).__name__}: {layer2_exc}".strip(": ")
+                logger.warning(
+                    "Layer 2 (Ollama local fallback) unavailable or timed out (%s). Failing over to Layer 3 (Extractive RAG).",
+                    err_desc,
+                )
+        elif not ollama_enabled:
+            logger.info("Layer 2 (Ollama local fallback) is disabled (OLLAMA_ENABLED=false). Failing over to Layer 3 (Extractive RAG).")
+        else:
             logger.warning(
-                "Layer 2 (Ollama local fallback) unavailable or timed out (%s). Failing over to Layer 3 (Extractive RAG).",
-                err_desc,
+                "Combined fallback deadline exceeded (%.2fs >= %.2fs). Failing over directly to Layer 3.",
+                elapsed_so_far,
+                fallback_deadline,
             )
 
         # ── LAYER 3: Deterministic Extractive Answer (No LLM) ─────────────────

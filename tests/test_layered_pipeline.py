@@ -317,6 +317,8 @@ def test_layer2_ollama_fallback_uses_qwen_and_num_ctx_2048(monkeypatch):
             import json as json_module
             return Resp()
 
+    monkeypatch.setattr(rag_guardrail, "OLLAMA_ENABLED", True)
+    monkeypatch.setenv("OLLAMA_ENABLED", "true")
     monkeypatch.setattr(asyncio, "sleep", noop_sleep)
     monkeypatch.setattr(rag_guardrail, "query_extension_context_scored", mock_retrieval)
     monkeypatch.setattr(rag_guardrail._client.aio.models, "generate_content", failing_gemini)
