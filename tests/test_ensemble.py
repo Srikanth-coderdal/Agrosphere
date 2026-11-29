@@ -1,0 +1,270 @@
+"""
+Task 5 Verification Suite: Ensemble Decision Engine & ONNX Health Readiness (`tests/test_ensemble.py`).
+
+Verifies:
+- `ml/export_dummy_onnx.py` exports a valid ONNX model (`models/leaf_classifier.onnx`) and class mappings
+  (`models/leaf_classifier_meta.json`, `models/class_indices.json`) that `LocalONNXClassifier` loads cleanly.
+- FastAPI startup lifecycle (`lifespan`) and `/api/health` report `onnx_classifier_ready: True`.
+- All four ensemble decision branches:
+  1. Agreement (Local + LLM) -> `HIGH_CONFIDENCE_AGREEMENT`
+  2. Disagreement (Local vs. LLM) -> `MODEL_DISAGREEMENT`
+  3. Low confidence / Out-of-Distribution abstention -> `LOW_CONFIDENCE_ABSTAIN`
+  4. LLM failure failover to Local + Layer 3 Extractive RAG -> `LLM_UNAVAILABLE_FALLBACK`
+"""
+
+import io
+import sys
+from pathlib import Path
+from typing import List, Tuple
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+BACKEND_DIR = REPO_ROOT / "backend"
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from main import app
+from ml.export_dummy_onnx import export_dummy_onnx
+from schemas.diagnostic import SafeDosage, VerifiedDiagnosticResponse
+from services.ensemble_service import (
+    HIGH_CONFIDENCE_THRESHOLD,
+    LOW_CONFIDENCE_OOD_THRESHOLD,
+    OOD_ABSTAIN_LABEL,
+    LocalClassifierPrediction,
+    LocalONNXClassifier,
+    resolve_ensemble_decision,
+    run_ensemble_diagnostic,
+)
+
+
+def _build_llm_response(
+    pathogen: str = "Early Blight (Alternaria solani)",
+    confidence: float = 0.92,
+    served_by: str = "gemini",
+    degraded: bool = False,
+    is_refusal: bool = False,
+) -> VerifiedDiagnosticResponse:
+    return VerifiedDiagnosticResponse(
+        pathogen=pathogen,
+        confidence=confidence,
+        verified_treatment="Spray Mancozeb 2 g/lit twice at 15-day intervals [doc_10].",
+        safe_dosages=[
+            SafeDosage(
+                chemical_name="Mancozeb",
+                dosage="2",
+                unit="g/lit",
+                max_frequency="Twice at 15-day intervals",
+                pre_harvest_interval_days=None,
+            )
+        ],
+        organic_recommendations=["Apply Pseudomonas fluorescens @ 0.2% foliar spray [doc_10]."],
+        preventive_measures=["Remove infected lower leaves and maintain crop rotation."],
+        disclaimer="Verified against TNAU Horticultural Manual [doc_10].",
+        is_verified=True,
+        served_by=served_by,  # type: ignore[arg-type]
+        degraded=degraded,
+        is_refusal=is_refusal,
+        citations=["doc_10"],
+    )
+
+
+def test_dummy_onnx_export_and_health_readiness(tmp_path: Path):
+    """
+    Verify `ml/export_dummy_onnx.py` generates a valid ONNX model + class mappings
+    and FastAPI `/api/health` + startup lifecycle confirm `onnx_classifier_ready: True`.
+    """
+    onnx_file = tmp_path / "leaf_classifier.onnx"
+    meta_file = tmp_path / "leaf_classifier_meta.json"
+    indices_file = tmp_path / "class_indices.json"
+
+    res = export_dummy_onnx(
+        onnx_path=onnx_file,
+        meta_path=meta_file,
+        class_indices_path=indices_file,
+    )
+    assert onnx_file.exists()
+    assert meta_file.exists()
+    assert indices_file.exists()
+    assert res["model_ready"] == "True"
+
+    clf = LocalONNXClassifier(
+        onnx_path=onnx_file,
+        meta_path=meta_file,
+        class_indices_path=indices_file,
+    )
+    assert clf.is_ready() is True
+
+    with TestClient(app) as client:
+        resp = client.get("/api/health")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "healthy"
+        assert body["onnx_classifier_ready"] is True
+        assert getattr(app.state, "onnx_classifier_ready", False) is True
+
+
+def test_branch_1_agreement_local_and_llm():
+    """
+    Branch 1: High confidence (>= 0.85), Label X + Primary LLM Agrees (X)
+    -> High confidence diagnosis; deliver full verified treatment and chemical dosages from RAG.
+    """
+    local_pred = LocalClassifierPrediction(
+        label="Tomato___Early_blight",
+        crop="Tomato",
+        disease="Early Blight",
+        confidence=0.93,
+        energy_score=-8.4,
+        is_ood=False,
+        abstained=False,
+    )
+    llm_resp = _build_llm_response(pathogen="Early Blight (Alternaria solani)", confidence=0.90)
+
+    result = resolve_ensemble_decision(
+        local_pred=local_pred,
+        llm_response=llm_resp,
+        crop_type="Tomato",
+    )
+
+    assert result.decision_outcome == "HIGH_CONFIDENCE_AGREEMENT"
+    assert result.models_agreed is True
+    assert result.chemical_dosages_withheld is False
+    assert result.response.confidence >= HIGH_CONFIDENCE_THRESHOLD
+    assert len(result.response.safe_dosages) == 1
+    assert result.response.safe_dosages[0].chemical_name == "Mancozeb"
+
+
+def test_branch_2_disagreement_local_vs_llm():
+    """
+    Branch 2: High confidence (>= 0.85), Label X + Primary LLM Disagrees (Y)
+    -> Moderate confidence; report both candidate diseases, recommend expert verification,
+       and prioritize the conservative/safer remedy (withholding chemical dosages).
+    """
+    local_pred = LocalClassifierPrediction(
+        label="Tomato___Early_blight",
+        crop="Tomato",
+        disease="Early Blight",
+        confidence=0.89,
+        energy_score=-7.5,
+        is_ood=False,
+        abstained=False,
+    )
+    llm_resp = _build_llm_response(pathogen="Late Blight (Phytophthora infestans)", confidence=0.91)
+
+    result = resolve_ensemble_decision(
+        local_pred=local_pred,
+        llm_response=llm_resp,
+        crop_type="Tomato",
+    )
+
+    assert result.decision_outcome == "MODEL_DISAGREEMENT"
+    assert result.models_agreed is False
+    assert result.chemical_dosages_withheld is True
+    assert LOW_CONFIDENCE_OOD_THRESHOLD <= result.response.confidence < HIGH_CONFIDENCE_THRESHOLD
+    assert "Early Blight" in result.response.pathogen
+    assert "Late Blight" in result.response.pathogen
+    assert result.response.safe_dosages == []
+    assert len(result.response.organic_recommendations) >= 1
+
+
+def test_branch_3_low_confidence_or_ood_abstention():
+    """
+    Branch 3: Low confidence (< 0.60) or OOD + Any LLM output
+    -> Request clearer leaf photo or symptoms; withhold chemical dosages.
+    """
+    local_pred = LocalClassifierPrediction(
+        label=OOD_ABSTAIN_LABEL,
+        crop="Unknown Crop",
+        disease=OOD_ABSTAIN_LABEL,
+        confidence=0.38,
+        energy_score=-1.9,
+        is_ood=True,
+        abstained=True,
+    )
+    llm_resp = _build_llm_response(pathogen="Early Blight (Alternaria solani)", confidence=0.95)
+
+    result = resolve_ensemble_decision(
+        local_pred=local_pred,
+        llm_response=llm_resp,
+        crop_type="Tomato",
+    )
+
+    assert result.decision_outcome == "LOW_CONFIDENCE_ABSTAIN"
+    assert result.chemical_dosages_withheld is True
+    assert result.response.safe_dosages == []
+    assert result.response.is_refusal is True
+    assert result.response.degraded is True
+    assert "clearer" in result.response.verified_treatment.lower()
+
+
+@pytest.mark.anyio
+async def test_branch_4_llm_failure_failover_to_local_and_layer3_extractive_rag(monkeypatch):
+    """
+    Branch 4: Local Classifier Available + Primary LLM Unavailable / Timeout / Degraded
+    -> Fall back to local label + extractive RAG template (Layer 3).
+    """
+    scored_chunks: List[Tuple[str, str, float]] = [
+        (
+            "doc_10",
+            "1. Early blight :Alternaria solani\nManagement: Spray Mancozeb 2 g/lit twice at 15 days intervals.",
+            0.86,
+        )
+    ]
+
+    # Unit check on resolve_ensemble_decision
+    local_pred = LocalClassifierPrediction(
+        label="Tomato___Early_blight",
+        crop="Tomato",
+        disease="Early Blight",
+        confidence=0.88,
+        energy_score=-8.0,
+        is_ood=False,
+        abstained=False,
+    )
+    result = resolve_ensemble_decision(
+        local_pred=local_pred,
+        llm_response=None,
+        crop_type="Tomato",
+        scored_chunks=scored_chunks,
+    )
+    assert result.decision_outcome == "LLM_UNAVAILABLE_FALLBACK"
+    assert result.response.served_by == "extractive_rag"
+    assert result.response.degraded is True
+    assert result.response.is_refusal is False
+    assert "Early Blight" in result.response.pathogen
+    assert "Disease Name:" in result.response.verified_treatment
+    assert "Treatment & Dosage:" in result.response.verified_treatment
+
+    # End-to-end async check via run_ensemble_diagnostic when guardrail_fn raises TimeoutError
+    class _StubHighConfClassifier(LocalONNXClassifier):
+        def predict(self, image_bytes: bytes, temperature: float = 1.0) -> LocalClassifierPrediction:
+            return local_pred
+
+    async def _failing_guardrail(**kwargs):
+        raise TimeoutError("Gemini primary timed out")
+
+    async def _mock_query_scored(crop_type: str, query_text: str):
+        return scored_chunks
+
+    import services.ensemble_service as ens_mod
+
+    monkeypatch.setattr(ens_mod, "query_extension_context_scored", _mock_query_scored)
+
+    buf = io.BytesIO()
+    Image.new("RGB", (224, 224), color=(50, 150, 50)).save(buf, format="JPEG")
+
+    async_res = await run_ensemble_diagnostic(
+        image_bytes=buf.getvalue(),
+        mime_type="image/jpeg",
+        crop_type="Tomato",
+        classifier=_StubHighConfClassifier(),
+        guardrail_fn=_failing_guardrail,
+    )
+    assert async_res.decision_outcome == "LLM_UNAVAILABLE_FALLBACK"
+    assert async_res.response.served_by == "extractive_rag"
+    assert async_res.response.degraded is True
+    assert "Early Blight" in async_res.response.pathogen

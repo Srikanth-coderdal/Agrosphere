@@ -36,3 +36,6 @@ backend/data/consented_uploads/
 *.db.bak
 *.bak
 backend/data/consented_uploads/
+
+# Word lock files
+~$*
