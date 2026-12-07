@@ -13,7 +13,7 @@ from typing import Optional, Tuple
 import uuid
 
 from fastapi import HTTPException, status
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy.orm import Session
 
 from models.user import ConsentedUpload
@@ -75,7 +75,8 @@ def validate_and_sanitize_image(raw_bytes: bytes) -> Tuple[bytes, str]:
     try:
         with Image.open(io.BytesIO(raw_bytes)) as img:
             img.load()
-            rgb_source = img.convert("RGB")
+            transposed = ImageOps.exif_transpose(img)
+            rgb_source = transposed.convert("RGB")
             clean_canvas = Image.new("RGB", rgb_source.size)
             clean_canvas.paste(rgb_source)
 

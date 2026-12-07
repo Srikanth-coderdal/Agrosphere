@@ -40,10 +40,32 @@ function openDatabase(): Promise<IDBDatabase> {
 }
 
 export const OFFLINE_QUEUE_EVENT = "agrosphere:offline-queue-updated";
+export const RELOGIN_REQUIRED_EVENT = "agrosphere:relogin-required";
+
+export interface ReloginRequiredDetail {
+  status: number;
+  message: string;
+}
+
+export class SyncAuthError extends Error {
+  readonly status: number;
+
+  constructor(message = "Session expired. Please sign in again to sync queued scans.", status = 401) {
+    super(message);
+    this.name = "SyncAuthError";
+    this.status = status;
+  }
+}
 
 function notifyQueueChanged(): void {
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(OFFLINE_QUEUE_EVENT));
+  }
+}
+
+function notifyReloginRequired(detail: ReloginRequiredDetail): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent<ReloginRequiredDetail>(RELOGIN_REQUIRED_EVENT, { detail }));
   }
 }
 
@@ -117,6 +139,7 @@ export async function removeQueuedScan(id: number): Promise<void> {
 
 /**
  * Flushes all pending scan items using the provided API sender callback and removes successful ones.
+ * Stops immediately on SyncAuthError without deleting the failed or subsequent queued items.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function flushScanQueue(sendApiCallback: (payload: any) => Promise<boolean>): Promise<void> {
@@ -127,7 +150,11 @@ export async function flushScanQueue(sendApiCallback: (payload: any) => Promise<
       if (success) {
         await removeQueuedScan(item.id);
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof SyncAuthError) {
+        notifyQueueChanged();
+        throw err;
+      }
       // Keep in queue on error to retry next time
     }
   }
@@ -141,63 +168,102 @@ export async function queueScan(payload: Record<string, unknown>): Promise<void>
   return queueOfflineScan(payload);
 }
 
-export async function flushQueue(): Promise<{ success: number; failed: number }> {
+export interface FlushQueueResult {
+  success: number;
+  failed: number;
+  authRequired?: boolean;
+  error?: string;
+}
+
+export interface FlushQueueOptions {
+  onAuthRequired?: (detail: ReloginRequiredDetail) => void;
+}
+
+export async function flushQueue(options?: FlushQueueOptions): Promise<FlushQueueResult> {
   let success = 0;
   let failed = 0;
-  await flushScanQueue(async (payload) => {
-    try {
-      const formData = new FormData();
-      if (payload.imageBlob instanceof Blob) {
-        formData.append("image", payload.imageBlob, "scan.jpg");
-      } else if (payload.image instanceof Blob) {
-        formData.append("image", payload.image, "scan.jpg");
-      }
-      if (payload.cropType || payload.crop_type) {
-        formData.append("crop_type", String(payload.cropType || payload.crop_type));
-      }
-      if (payload.latitude !== undefined && payload.latitude !== null) {
-        formData.append("latitude", String(payload.latitude));
-      }
-      if (payload.longitude !== undefined && payload.longitude !== null) {
-        formData.append("longitude", String(payload.longitude));
-      }
-      if (payload.farmerComment || payload.farmer_comment) {
-        formData.append("farmer_comment", String(payload.farmerComment || payload.farmer_comment));
-      }
-      if (payload.language) formData.append("language", String(payload.language));
-      const opContext =
-        payload.operational_context ||
-        payload.operationalContext ||
-        payload.context_mode ||
-        payload.contextMode;
-      if (opContext) {
-        formData.append("operational_context", String(opContext));
-      }
+  let authRequired = false;
+  let authErrorMessage: string | undefined;
 
-      const headers: Record<string, string> = {};
-      if (typeof window !== "undefined") {
-        const token = localStorage.getItem("agrosphere_token");
-        if (token) headers["Authorization"] = `Bearer ${token}`;
-      }
+  try {
+    await flushScanQueue(async (payload) => {
+      try {
+        const formData = new FormData();
+        if (payload.imageBlob instanceof Blob) {
+          formData.append("image", payload.imageBlob, "scan.jpg");
+        } else if (payload.image instanceof Blob) {
+          formData.append("image", payload.image, "scan.jpg");
+        }
+        if (payload.cropType || payload.crop_type) {
+          formData.append("crop_type", String(payload.cropType || payload.crop_type));
+        }
+        if (payload.latitude !== undefined && payload.latitude !== null) {
+          formData.append("latitude", String(payload.latitude));
+        }
+        if (payload.longitude !== undefined && payload.longitude !== null) {
+          formData.append("longitude", String(payload.longitude));
+        }
+        if (payload.farmerComment || payload.farmer_comment) {
+          formData.append("farmer_comment", String(payload.farmerComment || payload.farmer_comment));
+        }
+        if (payload.language) formData.append("language", String(payload.language));
+        const opContext =
+          payload.operational_context ||
+          payload.operationalContext ||
+          payload.context_mode ||
+          payload.contextMode;
+        if (opContext) {
+          formData.append("operational_context", String(opContext));
+        }
 
-      const apiBase = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-      const res = await fetch(`${apiBase}/api/scan`, {
-        method: "POST",
-        headers,
-        body: formData,
-      });
-      if (res.ok) {
-        success++;
-        return true;
+        const headers: Record<string, string> = {};
+        if (typeof window !== "undefined") {
+          const token = localStorage.getItem("agrosphere_token");
+          if (token) headers["Authorization"] = `Bearer ${token}`;
+        }
+
+        const apiBase = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+        const res = await fetch(`${apiBase}/api/scan`, {
+          method: "POST",
+          headers,
+          body: formData,
+        });
+        if (res.ok) {
+          success++;
+          return true;
+        }
+        if (res.status === 401) {
+          failed++;
+          const detail: ReloginRequiredDetail = {
+            status: 401,
+            message: "Session expired or unauthorized. Please sign in again to sync queued scans.",
+          };
+          notifyReloginRequired(detail);
+          options?.onAuthRequired?.(detail);
+          throw new SyncAuthError(detail.message, 401);
+        }
+        failed++;
+        return false;
+      } catch (err) {
+        if (err instanceof SyncAuthError) {
+          throw err;
+        }
+        failed++;
+        return false;
       }
-      failed++;
-      return false;
-    } catch {
-      failed++;
-      return false;
+    });
+  } catch (err) {
+    if (err instanceof SyncAuthError) {
+      authRequired = true;
+      authErrorMessage = err.message;
+    } else {
+      throw err;
     }
-  });
-  return { success, failed };
+  }
+
+  return authRequired
+    ? { success, failed, authRequired: true, error: authErrorMessage }
+    : { success, failed };
 }
 
 /**
