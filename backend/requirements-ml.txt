@@ -1,0 +1,4 @@
+# ML training and test extras (needed to run the full test suite).
+torchvision==0.29.1
+scikit-learn==1.9.0
+pytest==9.1.1
