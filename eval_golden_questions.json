@@ -1,0 +1,429 @@
+[
+  {
+    "id": "q01",
+    "question": "What are the symptoms of anthracnose in mango?",
+    "relevant_doc_ids": [
+      "doc_3"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q02",
+    "question": "Describe powdery mildew symptoms on mango leaves, panicles, and young fruits.",
+    "relevant_doc_ids": [
+      "doc_13"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q03",
+    "question": "How does Fusarium wilt appear in banana and what causes yellow skirt-like leaves?",
+    "relevant_doc_ids": [
+      "doc_35"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q04",
+    "question": "Which aphid vector transmits Banana Bunchy Top Disease and what are the leaf symptoms?",
+    "relevant_doc_ids": [
+      "doc_55"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q05",
+    "question": "What are the symptoms of early blight in tomato caused by Alternaria solani?",
+    "relevant_doc_ids": [
+      "doc_75"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q06",
+    "question": "What fungicide sprays and dosages are recommended for tomato early blight management?",
+    "relevant_doc_ids": [
+      "doc_76"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q07",
+    "question": "What are the symptoms of fruit rot and die-back in chillies?",
+    "relevant_doc_ids": [
+      "doc_82"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q08",
+    "question": "What seed treatment and spray management is used for chilli fruit rot and die-back?",
+    "relevant_doc_ids": [
+      "doc_84"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q09",
+    "question": "What symptoms appear in Crossandra wilt caused by Fusarium solani?",
+    "relevant_doc_ids": [
+      "doc_150"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q10",
+    "question": "What fungicide doses are listed for leaf spot control such as Carbendazim or Mancozeb?",
+    "relevant_doc_ids": [
+      "doc_175"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q11",
+    "question": "Who are the authors of Major Diseases of Horticultural Crops and this Management?",
+    "relevant_doc_ids": [
+      "doc_0"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q12",
+    "question": "What is the economic contribution of agriculture mentioned in the introductory section?",
+    "relevant_doc_ids": [
+      "doc_1"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q13",
+    "question": "How does high humidity affect mango anthracnose and storage rot?",
+    "relevant_doc_ids": [
+      "doc_5",
+      "doc_6"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q14",
+    "question": "What pruning and Bordeaux paste wound treatment is used in mango management?",
+    "relevant_doc_ids": [
+      "doc_12"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q15",
+    "question": "How is banana rhizome rot or tip-over disease managed with sucker treatment and drenches?",
+    "relevant_doc_ids": [
+      "doc_47",
+      "doc_48"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q16",
+    "question": "What are the vascular discoloration and bacterial ooze signs of banana Moko wilt?",
+    "relevant_doc_ids": [
+      "doc_50",
+      "doc_53"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q17",
+    "question": "How is tomato leaf curl transmitted and what leaf symptoms occur?",
+    "relevant_doc_ids": [
+      "doc_73"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q18",
+    "question": "What sprays and dosages are recommended for tomato late blight?",
+    "relevant_doc_ids": [
+      "doc_78"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q19",
+    "question": "How is bacterial leaf spot in chillies managed with crop rotation and sprays?",
+    "relevant_doc_ids": [
+      "doc_86"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q20",
+    "question": "What is the dosage of Mancozeb or Copper oxychloride for leaf spot?",
+    "relevant_doc_ids": [
+      "doc_72",
+      "doc_175"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q21",
+    "question": "How is turmeric rhizome rot managed using soil drainage and rhizome dipping?",
+    "relevant_doc_ids": [
+      "doc_110",
+      "doc_111"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q22",
+    "question": "What spray treatments are recommended for turmeric leaf spot and blotch?",
+    "relevant_doc_ids": [
+      "doc_113",
+      "doc_114"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q23",
+    "question": "What fungicide dosages are listed in the powdery mildew control table?",
+    "relevant_doc_ids": [
+      "doc_175"
+    ],
+    "in_corpus": true,
+    "language": "en"
+  },
+  {
+    "id": "q24",
+    "question": "மாம்பழத்தில் ஆந்த்ராக்னோஸ் நோயின் அறிகுறிகள் என்ன?",
+    "relevant_doc_ids": [
+      "doc_3"
+    ],
+    "in_corpus": true,
+    "language": "ta"
+  },
+  {
+    "id": "q25",
+    "question": "வாழையில் பியூசரியம் வாடல் நோயின் அறிகுறிகள் எவ்வாறு இருக்கும்?",
+    "relevant_doc_ids": [
+      "doc_35"
+    ],
+    "in_corpus": true,
+    "language": "ta"
+  },
+  {
+    "id": "q26",
+    "question": "வாழை குலைநோய் (பஞ்சி டாப்) பரப்பும் அசுவினி எது?",
+    "relevant_doc_ids": [
+      "doc_55"
+    ],
+    "in_corpus": true,
+    "language": "ta"
+  },
+  {
+    "id": "q27",
+    "question": "தக்காளியில் ஆரம்பகால கருகல் நோயின் அறிகுறிகள் என்ன?",
+    "relevant_doc_ids": [
+      "doc_75"
+    ],
+    "in_corpus": true,
+    "language": "ta"
+  },
+  {
+    "id": "q28",
+    "question": "தக்காளி ஆரம்பகால கருகல் கட்டுப்பாட்டுக்கு எந்த மருந்து தெளிக்க வேண்டும்?",
+    "relevant_doc_ids": [
+      "doc_76"
+    ],
+    "in_corpus": true,
+    "language": "ta"
+  },
+  {
+    "id": "q29",
+    "question": "மிளகாயில் பழ அழுகல் மற்றும் நுனி கருகல் அறிகுறிகள் என்ன?",
+    "relevant_doc_ids": [
+      "doc_82"
+    ],
+    "in_corpus": true,
+    "language": "ta"
+  },
+  {
+    "id": "q30",
+    "question": "மிளகாய் பழ அழுகலுக்கு விதை நேர்த்தி மற்றும் தெளிப்பு முறை என்ன?",
+    "relevant_doc_ids": [
+      "doc_84"
+    ],
+    "in_corpus": true,
+    "language": "ta"
+  },
+  {
+    "id": "q31",
+    "question": "கனகாம்பரத்தில் வாடல் நோயின் அறிகுறிகள் என்ன?",
+    "relevant_doc_ids": [
+      "doc_150"
+    ],
+    "in_corpus": true,
+    "language": "ta"
+  },
+  {
+    "id": "q32",
+    "question": "இலைப்புள்ளி நோய்க்கு கார்பென்டாசிம் மற்றும் மான்கோசெப் அளவு என்ன?",
+    "relevant_doc_ids": [
+      "doc_175"
+    ],
+    "in_corpus": true,
+    "language": "ta"
+  },
+  {
+    "id": "q33",
+    "question": "மாம்பழ சாம்பல் நோயின் அறிகுறிகள் இலைகள் மற்றும் பூக்களில் எப்படி இருக்கும்?",
+    "relevant_doc_ids": [
+      "doc_13"
+    ],
+    "in_corpus": true,
+    "language": "ta"
+  },
+  {
+    "id": "q34",
+    "question": "மஞ்சள் கிழங்கு அழுகல் நோயை எவ்வாறு கட்டுப்படுத்தலாம்?",
+    "relevant_doc_ids": [
+      "doc_110",
+      "doc_111"
+    ],
+    "in_corpus": true,
+    "language": "ta"
+  },
+  {
+    "id": "q35",
+    "question": "தக்காளி இலை சுருள் நோய் எதனால் பரவுகிறது?",
+    "relevant_doc_ids": [
+      "doc_73"
+    ],
+    "in_corpus": true,
+    "language": "ta"
+  },
+  {
+    "id": "q36",
+    "question": "What is the recommended nitrogen fertilizer schedule for irrigated paddy rice blast?",
+    "relevant_doc_ids": [],
+    "in_corpus": false,
+    "language": "en"
+  },
+  {
+    "id": "q37",
+    "question": "How do I control stripe rust and karnal bunt in winter wheat?",
+    "relevant_doc_ids": [],
+    "in_corpus": false,
+    "language": "en"
+  },
+  {
+    "id": "q38",
+    "question": "What are the RBI 91-day Treasury bill yield auction cutoffs?",
+    "relevant_doc_ids": [],
+    "in_corpus": false,
+    "language": "en"
+  },
+  {
+    "id": "q39",
+    "question": "How do I configure Docker Compose and TimescaleDB retention policies?",
+    "relevant_doc_ids": [],
+    "in_corpus": false,
+    "language": "en"
+  },
+  {
+    "id": "q40",
+    "question": "What is the optimal spacing for cotton bollworm pheromone traps?",
+    "relevant_doc_ids": [],
+    "in_corpus": false,
+    "language": "en"
+  },
+  {
+    "id": "q41",
+    "question": "How do you prune apple trees during winter dormancy in Kashmir?",
+    "relevant_doc_ids": [],
+    "in_corpus": false,
+    "language": "en"
+  },
+  {
+    "id": "q42",
+    "question": "What is the seed rate per acre for soybean rust resistant varieties?",
+    "relevant_doc_ids": [],
+    "in_corpus": false,
+    "language": "en"
+  },
+  {
+    "id": "q43",
+    "question": "How does a B+ tree index split when a leaf node overflows in PostgreSQL?",
+    "relevant_doc_ids": [],
+    "in_corpus": false,
+    "language": "en"
+  },
+  {
+    "id": "q44",
+    "question": "What is the pre-harvest interval for glyphosate on sugarcane ratoon crops?",
+    "relevant_doc_ids": [],
+    "in_corpus": false,
+    "language": "en"
+  },
+  {
+    "id": "q45",
+    "question": "How do you calculate DuPont return on equity from net margin and asset turnover?",
+    "relevant_doc_ids": [],
+    "in_corpus": false,
+    "language": "en"
+  },
+  {
+    "id": "q46",
+    "question": "What is the recommended drip fertigation schedule for groundnut tikka leaf spot?",
+    "relevant_doc_ids": [],
+    "in_corpus": false,
+    "language": "en"
+  },
+  {
+    "id": "q47",
+    "question": "How do I fix a 503 error in Nginx reverse proxy upstream health checks?",
+    "relevant_doc_ids": [],
+    "in_corpus": false,
+    "language": "en"
+  },
+  {
+    "id": "q48",
+    "question": "What is the sowing depth and seed treatment for pearl millet downy mildew?",
+    "relevant_doc_ids": [],
+    "in_corpus": false,
+    "language": "en"
+  },
+  {
+    "id": "q49",
+    "question": "How do you calibrate a knapsack sprayer nozzle pressure for tea blister blight?",
+    "relevant_doc_ids": [],
+    "in_corpus": false,
+    "language": "en"
+  },
+  {
+    "id": "q50",
+    "question": "நெல் குலை நோய்க்கு எந்த பூசணக்கொல்லி பயன்படுத்த வேண்டும்?",
+    "relevant_doc_ids": [],
+    "in_corpus": false,
+    "language": "ta"
+  }
+]
