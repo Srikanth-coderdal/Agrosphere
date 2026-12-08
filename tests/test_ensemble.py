@@ -73,11 +73,15 @@ def _build_llm_response(
     )
 
 
-def test_dummy_onnx_export_and_health_readiness(tmp_path: Path):
+def test_dummy_onnx_export_and_health_readiness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """
     Verify `ml/export_dummy_onnx.py` generates a valid ONNX model + class mappings
-    and FastAPI `/api/health` + startup lifecycle confirm `onnx_classifier_ready: True`.
+    and FastAPI `/api/health` + startup lifecycle confirm `onnx_classifier_ready: True`
+    using the temporary `tmp_path` artifact (independent of repo `models/leaf_classifier.onnx`).
     """
+    import main as main_mod
+    import services.ensemble_service as ens_mod
+
     onnx_file = tmp_path / "leaf_classifier.onnx"
     meta_file = tmp_path / "leaf_classifier_meta.json"
     indices_file = tmp_path / "class_indices.json"
@@ -99,6 +103,10 @@ def test_dummy_onnx_export_and_health_readiness(tmp_path: Path):
     )
     assert clf.is_ready() is True
 
+    monkeypatch.setattr(ens_mod, "_default_classifier", clf)
+    monkeypatch.setattr(ens_mod, "get_local_classifier", lambda: clf)
+    monkeypatch.setattr(main_mod, "get_local_classifier", lambda: clf)
+
     with TestClient(app) as client:
         resp = client.get("/api/health")
         assert resp.status_code == 200
@@ -106,6 +114,31 @@ def test_dummy_onnx_export_and_health_readiness(tmp_path: Path):
         assert body["status"] == "healthy"
         assert body["onnx_classifier_ready"] is True
         assert getattr(app.state, "onnx_classifier_ready", False) is True
+
+
+def test_health_readiness_when_onnx_model_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Verify `/api/health` reports `onnx_classifier_ready: False` cleanly when no ONNX model exists."""
+    import main as main_mod
+    import services.ensemble_service as ens_mod
+
+    missing_clf = LocalONNXClassifier(
+        onnx_path=tmp_path / "missing_leaf_classifier.onnx",
+        meta_path=tmp_path / "missing_meta.json",
+        class_indices_path=tmp_path / "missing_class_indices.json",
+    )
+    assert missing_clf.is_ready() is False
+
+    monkeypatch.setattr(ens_mod, "_default_classifier", missing_clf)
+    monkeypatch.setattr(ens_mod, "get_local_classifier", lambda: missing_clf)
+    monkeypatch.setattr(main_mod, "get_local_classifier", lambda: missing_clf)
+
+    with TestClient(app) as client:
+        resp = client.get("/api/health")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "healthy"
+        assert body["onnx_classifier_ready"] is False
+        assert getattr(app.state, "onnx_classifier_ready", True) is False
 
 
 def test_branch_1_agreement_local_and_llm():

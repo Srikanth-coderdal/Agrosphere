@@ -16,6 +16,7 @@ if str(BACKEND_DIR) not in sys.path:
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from ml.export_dummy_onnx import export_dummy_onnx
 from services.ensemble_service import (
     HIGH_CONFIDENCE_THRESHOLD,
     LOW_CONFIDENCE_OOD_THRESHOLD,
@@ -228,9 +229,27 @@ def test_decision_row4_llm_unavailable_fallback_to_layer3_extractive_rag():
 
 
 @pytest.mark.anyio
-async def test_local_onnx_classifier_and_async_coordinator():
-    """Verify LocalONNXClassifier runs CPU inference on raw bytes and coordinates async pipeline."""
-    clf = LocalONNXClassifier()
+async def test_local_onnx_classifier_and_async_coordinator(tmp_path: Path):
+    """
+    Verify LocalONNXClassifier runs CPU inference on a self-contained tmp_path ONNX
+    artifact and coordinates async ensemble decisions deterministically.
+    """
+    onnx_file = tmp_path / "leaf_classifier.onnx"
+    meta_file = tmp_path / "leaf_classifier_meta.json"
+    indices_file = tmp_path / "class_indices.json"
+    export_dummy_onnx(
+        onnx_path=onnx_file,
+        meta_path=meta_file,
+        class_indices_path=indices_file,
+    )
+
+    clf = LocalONNXClassifier(
+        onnx_path=onnx_file,
+        meta_path=meta_file,
+        class_indices_path=indices_file,
+    )
+    assert clf.is_ready() is True
+
     buf = io.BytesIO()
     Image.new("RGB", (256, 256), color=(60, 140, 60)).save(buf, format="JPEG")
     img_bytes = buf.getvalue()
@@ -239,6 +258,10 @@ async def test_local_onnx_classifier_and_async_coordinator():
     assert pred.model_available is True
     assert 0.0 <= pred.confidence <= 1.0
     assert len(pred.top3_predictions) == 3
+    # Minimal dummy CNN outputs near-uniform logits across 38 classes (< 0.60 threshold),
+    # so OOD/low-confidence gate must trigger deterministically.
+    assert pred.is_ood is True
+    assert pred.abstained is True
 
     # Verify async coordinator short-circuits on low-confidence/OOD without calling guardrail_fn
     called_guardrail = False
@@ -248,17 +271,64 @@ async def test_local_onnx_classifier_and_async_coordinator():
         called_guardrail = True
         return _make_sample_llm_response()
 
-    if pred.is_ood:
-        ens_res = await run_ensemble_diagnostic(
-            image_bytes=img_bytes,
-            mime_type="image/jpeg",
-            crop_type="Tomato",
-            classifier=clf,
-            guardrail_fn=_fail_if_called,
-        )
-        assert ens_res.decision_outcome == "LOW_CONFIDENCE_ABSTAIN"
-        assert ens_res.response.safe_dosages == []
-        assert called_guardrail is False
+    ens_res = await run_ensemble_diagnostic(
+        image_bytes=img_bytes,
+        mime_type="image/jpeg",
+        crop_type="Tomato",
+        classifier=clf,
+        guardrail_fn=_fail_if_called,
+    )
+    assert ens_res.decision_outcome == "LOW_CONFIDENCE_ABSTAIN"
+    assert ens_res.chemical_dosages_withheld is True
+    assert ens_res.response.safe_dosages == []
+    assert called_guardrail is False
+
+
+@pytest.mark.anyio
+async def test_local_onnx_classifier_missing_model_graceful_abstention(tmp_path: Path):
+    """
+    Verify LocalONNXClassifier and run_ensemble_diagnostic abstain safely with
+    chemical dosages withheld when no ONNX model binary is present.
+    """
+    clf = LocalONNXClassifier(
+        onnx_path=tmp_path / "does_not_exist.onnx",
+        meta_path=tmp_path / "does_not_exist_meta.json",
+        class_indices_path=tmp_path / "does_not_exist_indices.json",
+    )
+    assert clf.is_ready() is False
+
+    buf = io.BytesIO()
+    Image.new("RGB", (256, 256), color=(60, 140, 60)).save(buf, format="JPEG")
+    img_bytes = buf.getvalue()
+
+    pred = clf.predict(img_bytes)
+    assert pred.model_available is False
+    assert pred.is_ood is True
+    assert pred.abstained is True
+    assert pred.confidence == 0.0
+    assert pred.label == OOD_ABSTAIN_LABEL
+    assert pred.top3_predictions == []
+
+    called_guardrail = False
+
+    async def _stub_guardrail(**kwargs):
+        nonlocal called_guardrail
+        called_guardrail = True
+        return _make_sample_llm_response()
+
+    ens_res = await run_ensemble_diagnostic(
+        image_bytes=img_bytes,
+        mime_type="image/jpeg",
+        crop_type="Tomato",
+        classifier=clf,
+        guardrail_fn=_stub_guardrail,
+    )
+    assert called_guardrail is True
+    assert ens_res.local_prediction.model_available is False
+    assert ens_res.decision_outcome == "LOW_CONFIDENCE_ABSTAIN"
+    assert ens_res.chemical_dosages_withheld is True
+    assert ens_res.response.safe_dosages == []
+    assert ens_res.response.is_refusal is True
 
 
 def test_adr_001_exists_and_complete():
