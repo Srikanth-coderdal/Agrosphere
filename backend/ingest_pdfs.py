@@ -58,12 +58,13 @@ def validate_pdf_manifest(pdf_dir: Path, manifest: list[dict]) -> list[tuple[dic
     pdf_files = {path.name: path for path in pdf_dir.glob("*.pdf")}
     manifest_files = {record["file"] for record in manifest}
     missing_records = sorted(set(pdf_files) - manifest_files)
-    missing_pdfs = sorted(manifest_files - set(pdf_files))
     if missing_records:
         raise ValueError("PDF missing from corpus manifest: " + ", ".join(missing_records))
-    if missing_pdfs:
-        raise ValueError("Manifest PDF not found: " + ", ".join(missing_pdfs))
-    return [(record, pdf_files[record["file"]]) for record in manifest]
+    unavailable = [record["file"] for record in manifest
+                   if record["file"] not in pdf_files and record["sha256"] is not None]
+    if unavailable:
+        raise ValueError("Manifest PDF not found and has no null sha256: " + ", ".join(unavailable))
+    return [(record, pdf_files[record["file"]]) for record in manifest if record["file"] in pdf_files]
 
 
 def _metadata(record: dict, filename: str, page: int) -> dict:

@@ -4,7 +4,7 @@ import json
 import pytest
 from pypdf import PdfWriter
 
-from backend.ingest_pdfs import assign_chunk_ids, validate_pdf_manifest
+from backend.ingest_pdfs import assign_chunk_ids, validate_pdf_manifest, _metadata
 
 
 def make_pdf(path):
@@ -30,16 +30,24 @@ def record(filename, start, sha="0" * 64):
 
 
 def test_second_source_starts_after_first():
-    first, second = record("a.pdf", 0), record("b.pdf", 182)
+    first = record("a.pdf", 0)
+    second = record("b.pdf", 182)
+    second.update(source_type="table", language="en", crops=["tamil_nadu_general"])
     ids, _ = assign_chunk_ids([(first, "a1"), (first, "a2"), (second, "b1")])
     assert ids == ["doc_0", "doc_1", "doc_182"]
+    metadata = _metadata(second, "b.pdf", 1)
+    assert metadata["source_type"] == "table"
+    assert metadata["crops"] == "tamil_nadu_general"
 
 
 def test_adding_second_source_does_not_change_existing_ids():
     first, second = record("a.pdf", 0), record("b.pdf", 182)
-    original, _ = assign_chunk_ids([(first, "a1"), (first, "a2")])
-    combined, _ = assign_chunk_ids([(first, "a1"), (first, "a2"), (second, "b1")])
-    assert combined[:len(original)] == original
+    original_chunks = [(first, f"chunk {index}") for index in range(182)]
+    original, _ = assign_chunk_ids(original_chunks)
+    combined, _ = assign_chunk_ids(original_chunks + [(second, "later source")])
+    assert original == [f"doc_{index}" for index in range(182)]
+    assert combined[:182] == original
+    assert combined[182] == "doc_182"
 
 
 def test_pdf_missing_from_manifest_raises(tmp_path):

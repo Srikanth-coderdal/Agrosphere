@@ -10,5 +10,17 @@
     "language": "en",
     "crops": [],
     "id_start": 0
+  },
+  {
+    "file": "CIBRC Major Uses of Pesticides.pdf",
+    "source_name": "CIBRC Major Uses of Pesticides",
+    "source_type": "table",
+    "url": "https://ppqs.gov.in/divisions/cib-rc/major-uses-of-pesticides",
+    "downloaded": null,
+    "sha256": null,
+    "licence_note": "Verify official GOI/PPQS reuse terms before redistribution",
+    "language": "en",
+    "crops": ["tamil_nadu_general"],
+    "id_start": 182
   }
 ]

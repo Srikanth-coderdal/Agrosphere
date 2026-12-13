@@ -83,15 +83,15 @@ def _login_user(client: TestClient, email: str, password: str) -> str:
     return resp.json()["access_token"]
 
 
-# ── 1. Password Storage (bcrypt per-user salt) & Wrong Password ──────────────
+# ── 1. Password Storage (salted bcrypt-sha256) & Wrong Password ─────────────
 def test_bcrypt_per_user_salt_and_wrong_password(client: TestClient):
     user = _create_unique_user(client, "saltcheck")
 
-    # Verify two hashes of the identical password produce distinct salted bcrypt hashes
+    # Verify identical passwords produce distinct salted hashes.
     hash_1 = hash_password(user["password"])
     hash_2 = hash_password(user["password"])
     assert hash_1 != hash_2
-    assert hash_1.startswith("$2b$") or hash_1.startswith("$2a$")
+    assert hash_1.startswith("$bcrypt-sha256$")
     assert verify_password(user["password"], hash_1)
     assert not verify_password("WrongPassword!999", hash_1)
 
@@ -102,6 +102,14 @@ def test_bcrypt_per_user_salt_and_wrong_password(client: TestClient):
     )
     assert bad_resp.status_code == 401
     assert "incorrect" in bad_resp.json()["detail"].lower()
+
+
+def test_password_longer_than_bcrypt_limit_is_fully_verified():
+    long_password = "p" * 80
+    hashed = hash_password(long_password)
+
+    assert verify_password(long_password, hashed)
+    assert not verify_password(long_password[:-1] + "x", hashed)
 
 
 # ── 2. JWT Secret Strength, Fixed Algorithm, and Explicit alg=none Rejection ─

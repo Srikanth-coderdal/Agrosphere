@@ -8,6 +8,7 @@ import time
 from typing import Optional, Set
 import uuid
 
+import bcrypt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
@@ -29,7 +30,12 @@ ACCESS_TOKEN_EXPIRE_MINUTES: int = 60  # 60 minutes
 RATE_LIMIT_WINDOW_SECONDS: int = 60
 MAX_LOGIN_ATTEMPTS_PER_WINDOW: int = 5
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+# Retain Passlib only to read hashes produced by the previous bcrypt_sha256
+# format. New password operations use bcrypt directly to avoid Passlib's
+# bcrypt 5 backend probe, which submits an input longer than bcrypt's limit.
+_legacy_pwd_context = CryptContext(schemes=["bcrypt_sha256", "bcrypt"], deprecated="auto")
+_DIRECT_BCRYPT_SHA256_PREFIX = "$bcrypt-sha256$direct$"
+_BCRYPT_ROUNDS = 12
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
 # In-memory cache synced with SQLite RevokedToken store for fast O(1) lookup
@@ -73,11 +79,28 @@ def record_login_attempt(key: str) -> None:
 
 # ── Password helpers (bcrypt with per-user salt) ──────────────────────────────
 def hash_password(plain: str) -> str:
-    return pwd_context.hash(plain)
+    password_digest = hashlib.sha256(plain.encode("utf-8")).digest()
+    bcrypt_hash = bcrypt.hashpw(password_digest, bcrypt.gensalt(rounds=_BCRYPT_ROUNDS)).decode("ascii")
+    return _DIRECT_BCRYPT_SHA256_PREFIX + bcrypt_hash
 
 
 def verify_password(plain: str, hashed: str) -> bool:
-    return pwd_context.verify(plain, hashed)
+    if hashed.startswith(_DIRECT_BCRYPT_SHA256_PREFIX):
+        bcrypt_hash = hashed[len(_DIRECT_BCRYPT_SHA256_PREFIX):].encode("ascii")
+        password_digest = hashlib.sha256(plain.encode("utf-8")).digest()
+        try:
+            return bcrypt.checkpw(password_digest, bcrypt_hash)
+        except (ValueError, TypeError):
+            return False
+
+    # bcrypt 5 rejects overlong inputs instead of silently truncating them.
+    # Refuse those inputs for legacy raw bcrypt hashes to avoid truncation aliases.
+    if hashed.startswith(("$2a$", "$2b$", "$2y$")) and len(plain.encode("utf-8")) > 72:
+        return False
+    try:
+        return _legacy_pwd_context.verify(plain, hashed)
+    except (ValueError, TypeError):
+        return False
 
 
 # ── Token Revocation (Denylist Store) ─────────────────────────────────────────
