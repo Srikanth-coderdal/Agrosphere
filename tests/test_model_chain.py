@@ -13,7 +13,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 from services import rag_guardrail
 from services.quota_manager import get_circuit_breaker
-from config import DEFAULT_GEMINI_MODEL_CHAIN, gemini_generation_config
+from config import DEFAULT_GEMINI_MODEL_CHAIN
 
 
 @pytest.fixture(autouse=True)
@@ -67,15 +67,6 @@ def test_default_model_chain_is_used_when_no_model_env_override(monkeypatch):
     ]
 
 
-def test_gemini_38_uses_provider_sampling_defaults():
-    assert gemini_generation_config("gemini-3.8-flash", temperature=0.2) == {
-        "response_mime_type": "application/json",
-    }
-    assert gemini_generation_config("gemini-3.6-flash", temperature=0.2) == {
-        "response_mime_type": "application/json",
-    }
-
-
 def test_explicit_gemini_38_model_chain_is_preserved(monkeypatch):
     _configure_chain(monkeypatch, "gemini-3.8-flash")
 
@@ -87,9 +78,11 @@ def test_default_chain_falls_back_in_configured_order(monkeypatch):
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
     monkeypatch.setattr(rag_guardrail.settings, "GEMINI_MODEL_CHAIN", DEFAULT_GEMINI_MODEL_CHAIN)
     calls = []
+    configs = []
 
     async def mocked_generate_content(*, model, **kwargs):
         calls.append(model)
+        configs.append(kwargs["config"])
         if model != "gemini-3.6-flash":
             raise RuntimeError("503 Service Unavailable")
         return SimpleNamespace(text=_raw_answer())
@@ -103,6 +96,12 @@ def test_default_chain_falls_back_in_configured_order(monkeypatch):
 
     assert calls == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash"]
     assert result.transparency.model_used == "gemini-3.6-flash"
+    assert len(configs) == len(calls)
+    for config in configs:
+        assert config.response_mime_type == "application/json"
+        assert config.temperature == 0.2
+        assert config.thinking_config is None
+        assert "thinking_config" not in config.model_fields_set
 
 
 def test_first_model_503_moves_to_second_model_and_counts_each_call(monkeypatch):

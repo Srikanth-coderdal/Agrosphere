@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from google import genai
 from google.genai import types
 
-from config import gemini_generation_config, get_gemini_model_chain, settings
+from config import get_gemini_model_chain, settings
 
 logger = logging.getLogger(__name__)
 
@@ -200,7 +200,8 @@ async def analyze_crop_image(
                 user_text,
             ],
             config=types.GenerateContentConfig(
-                **gemini_generation_config(model_name, temperature=0.2)
+                response_mime_type="application/json",
+                temperature=0.2,
             ),
         )
     except Exception as exc:

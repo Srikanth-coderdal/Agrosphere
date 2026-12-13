@@ -17,7 +17,7 @@ from google import genai
 from google.genai import types
 from google.genai.errors import ServerError
 
-from config import gemini_generation_config, get_gemini_model_chain, settings
+from config import get_gemini_model_chain, settings
 from schemas.diagnostic import (
     DiagnosticTransparency,
     SafeDosage,
@@ -645,7 +645,8 @@ async def predict_crop_from_image(
                     _CROP_PREDICT_PROMPT,
                 ],
                 config=types.GenerateContentConfig(
-                    **gemini_generation_config(model_name, temperature=0.1)
+                    response_mime_type="application/json",
+                    temperature=0.2,
                 ),
             ),
             timeout=min(GEMINI_TIMEOUT_SECONDS, 9.0),
@@ -961,7 +962,8 @@ async def call_gemini_primary(
                             prompt,
                         ],
                         config=types.GenerateContentConfig(
-                            **gemini_generation_config(model_name, temperature=0.2)
+                            response_mime_type="application/json",
+                            temperature=0.2,
                         ),
                     ),
                     timeout=attempt_timeout,
