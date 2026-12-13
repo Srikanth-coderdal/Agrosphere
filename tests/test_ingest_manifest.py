@@ -4,7 +4,7 @@ import json
 import pytest
 from pypdf import PdfWriter
 
-from backend.ingest_pdfs import assign_chunk_ids, validate_pdf_manifest, _metadata
+from backend.ingest_pdfs import assign_chunk_ids, load_manifest, validate_pdf_manifest, _metadata
 
 
 def make_pdf(path):
@@ -48,6 +48,25 @@ def test_adding_second_source_does_not_change_existing_ids():
     assert original == [f"doc_{index}" for index in range(182)]
     assert combined[:182] == original
     assert combined[182] == "doc_182"
+
+
+def test_field_crop_manifest_and_overlapping_source_chunks_raise(tmp_path):
+    field_crops = {
+        **record("TNAU Crop Production Guide Field Crops.pdf", 2000, sha=None),
+        "source_name": "TNAU Crop Production Guide (Field Crops)",
+        "crops": ["paddy", "groundnut", "cotton"],
+        "url": "https://agritech.tnau.ac.in/crop_protection/crop_prot.html",
+        "licence_note": "TNAU Agritech Portal copyright; keep source PDF out of repository unless redistribution permission is confirmed",
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps([record("a.pdf", 0), record("b.pdf", 182), field_crops]), encoding="utf-8")
+    manifest = load_manifest(manifest_path)
+    assert manifest[2]["id_start"] == 2000
+    assert manifest[2]["crops"] == ["paddy", "groundnut", "cotton"]
+
+    first, second = record("first.pdf", 0), record("second.pdf", 2)
+    with pytest.raises(ValueError, match="overlap id_start 2 of second.pdf"):
+        assign_chunk_ids([(first, "chunk 1"), (first, "chunk 2"), (first, "chunk 3")], [first, second])
 
 
 def test_pdf_missing_from_manifest_raises(tmp_path):

@@ -41,6 +41,7 @@ def load_manifest(manifest_path: Path) -> list[dict]:
     if not isinstance(manifest, list):
         raise ValueError("Corpus manifest must be a list of source records")
     files = set()
+    previous_id_start = None
     for record in manifest:
         if not isinstance(record, dict) or not required.issubset(record):
             raise ValueError("Each manifest record must contain all required source fields")
@@ -50,6 +51,9 @@ def load_manifest(manifest_path: Path) -> list[dict]:
             raise ValueError(f"Duplicate manifest file: {record['file']}")
         if not isinstance(record["id_start"], int) or record["id_start"] < 0:
             raise ValueError(f"Invalid id_start for {record['file']}")
+        if previous_id_start is not None and record["id_start"] <= previous_id_start:
+            raise ValueError("Manifest id_start values must be strictly increasing")
+        previous_id_start = record["id_start"]
         files.add(record["file"])
     return manifest
 
@@ -94,13 +98,30 @@ def _extract_sources(pdf_dir: Path, manifest: list[dict]):
                 yield record, doc
 
 
-def assign_chunk_ids(source_chunks: list[tuple[dict, object]]) -> tuple[list[str], list[object]]:
+def assign_chunk_ids(
+    source_chunks: list[tuple[dict, object]], manifest: Optional[list[dict]] = None
+) -> tuple[list[str], list[object]]:
     """Assign sequential IDs within each source, anchored at manifest id_start."""
     next_id: dict[str, int] = {}
+    bounds = {
+        record["file"]: manifest[index + 1]["id_start"]
+        for index, record in enumerate(manifest or [])
+        if index + 1 < len(manifest or [])
+    }
+    next_files = {
+        record["file"]: manifest[index + 1]["file"]
+        for index, record in enumerate(manifest or [])
+        if index + 1 < len(manifest or [])
+    }
     ids, chunks = [], []
     for record, chunk in source_chunks:
         filename = record["file"]
         number = next_id.setdefault(filename, record["id_start"])
+        if filename in bounds and number >= bounds[filename]:
+            raise ValueError(
+                f"Chunks for {filename} overlap id_start {bounds[filename]} "
+                f"of {next_files[filename]}"
+            )
         ids.append(f"doc_{number}")
         next_id[filename] = number + 1
         chunks.append(chunk)
@@ -166,7 +187,7 @@ def ingest_pdfs(pdf_dir: Optional[Path] = None, chroma_dir: Optional[Path] = Non
     for record in manifest:
         docs = [doc for source, doc in extracted if source["file"] == record["file"]]
         split_by_source.extend((record, chunk) for chunk in splitter.split_documents(docs))
-    doc_ids, splits = assign_chunk_ids(split_by_source)
+    doc_ids, splits = assign_chunk_ids(split_by_source, manifest=manifest)
     doc_texts = [doc.page_content for doc in splits]
     doc_metas = [doc.metadata for doc in splits]
     total_chunks = len(splits)

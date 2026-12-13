@@ -22,5 +22,17 @@
     "language": "en",
     "crops": ["tamil_nadu_general"],
     "id_start": 182
+  },
+  {
+    "file": "TNAU Crop Production Guide Field Crops.pdf",
+    "source_name": "TNAU Crop Production Guide (Field Crops)",
+    "source_type": "prose",
+    "url": "https://agritech.tnau.ac.in/crop_protection/crop_prot.html",
+    "downloaded": null,
+    "sha256": null,
+    "licence_note": "TNAU Agritech Portal copyright; keep source PDF out of repository unless redistribution permission is confirmed",
+    "language": "en",
+    "crops": ["paddy", "groundnut", "cotton"],
+    "id_start": 2000
   }
 ]
