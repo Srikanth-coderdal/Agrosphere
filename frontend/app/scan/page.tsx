@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import DegradedStatusBanner from "../components/DegradedStatusBanner";
+import TransparencyPanel, { type DiagnosticTransparency } from "../components/TransparencyPanel";
 import ImageUploader from "../components/ImageUploader";
 import ProtectedRoute from "../components/ProtectedRoute";
 import useProfileStore from "@/store/useProfileStore";
@@ -50,6 +51,7 @@ type HealthStatus =
   | "Unclear";
 
 interface DisplayResult {
+  transparency?: DiagnosticTransparency | null;
   health_status: HealthStatus;
   disease_name: string;
   confidence_score: number; // 0–100 (converted from API's 0–1)
@@ -72,7 +74,7 @@ interface DisplayResult {
 }
 
 /** Convert a raw API ScanResponse into the display format used by this page. */
-function toDisplayResult(raw: ScanResponse): DisplayResult {
+function toDisplayResult(raw: ScanResponse & { transparency?: DiagnosticTransparency | null }): DisplayResult {
   const isRefusal = Boolean(raw.is_refusal || raw.served_by === "refusal");
   const isHealthy =
     !isRefusal &&
@@ -97,6 +99,7 @@ function toDisplayResult(raw: ScanResponse): DisplayResult {
     degraded: Boolean(raw.degraded),
     is_refusal: isRefusal,
     citations: raw.citations || [],
+    transparency: raw.transparency,
     weather_summary: raw.weather_summary,
     stored_upload_id: raw.stored_upload_id ?? null,
   };
@@ -454,6 +457,7 @@ export default function ScanPage() {
                 <span aria-hidden="true">🛡️</span>
                 <span>Safety Guardrail — Unable to Verify Diagnosis</span>
               </div>
+              {!scanResult && <TransparencyPanel servedBy="refusal" />}
               <p className="leading-relaxed font-medium text-amber-900">
                 {refusalReason}
               </p>
@@ -573,6 +577,7 @@ export default function ScanPage() {
 
             return (
               <div className="flex flex-col gap-5">
+                <TransparencyPanel servedBy={scanResult.served_by} transparency={scanResult.transparency} />
                 {/* ── Prominent Degraded Fallback Status Banner (Task 4) ── */}
                 {/* e.g. "Generated via offline extractive backup" when degraded: true */}
                 <DegradedStatusBanner
@@ -732,6 +737,9 @@ export default function ScanPage() {
               {scanResult.disclaimer}
             </div>
           )}
+          <footer className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+            Confirm chemical dosage with your agriculture officer. Kisan Call Centre 1800-180-1551.
+          </footer>
         </section>
       )}
       </div>

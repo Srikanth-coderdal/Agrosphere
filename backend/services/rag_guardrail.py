@@ -19,6 +19,7 @@ from google.genai.errors import ServerError
 
 from config import settings
 from schemas.diagnostic import (
+    DiagnosticTransparency,
     SafeDosage,
     ServedByLayer,
     VerifiedDiagnosticResponse,
@@ -557,6 +558,8 @@ def _clone_as_cached_response(
 ) -> VerifiedDiagnosticResponse:
     cloned = dict(response_data)
     cloned["served_by"] = "cache"
+    if cloned.get("transparency") is not None:
+        cloned["transparency"] = {**cloned["transparency"], "served_by": "cache"}
     cloned["degraded"] = False
     cloned["is_refusal"] = False
     if weather_summary is not None:
@@ -699,6 +702,47 @@ def _numbers_found_in_windows(text: str, windows: List[str]) -> bool:
         if all(re.search(rf"(?<![\d.]){re.escape(n)}(?!\d|\.\d)", window) for n in numbers):
             return True
     return False
+
+
+def _public_evidence_text(value: str) -> str:
+    """Redact credential-like tokens and paths from public provenance only."""
+    value = re.sub(
+        r"(?im)^.*\b(?:[\w.-]+[_.-])?(?:api[_ -]?key|authorization|token|secret)[\"']?\s*[:=].*$",
+        "[redacted]", str(value),
+    )
+    value = re.sub(r"(?i)\bbearer\s+\S+", "[redacted]", value)
+    value = re.sub(r"\b(?:AIza[\w-]+|sk-[\w-]+|[A-Za-z0-9_-]{32,})\b", "[redacted]", value)
+    # Recognized dosage ratios take precedence over the relative-path branch.
+    # Boundaries prevent a unit inside a longer path from exempting that path.
+    value = re.sub(
+        r"(?P<dosage>(?<![\w./\\])(?:\d+(?:\.\d+)?\s*)?"
+        r"(?:mg|g|kg|ml|l)\s*/\s*(?:l|litres?|liters?|kg|g|ha|acres?)(?![\w/\\]|\.\w))"
+        r"|(?:[A-Za-z]:[\\/]|\\\\|file://|(?<!\w)/|\.{1,2}[\\/])[^\s]+"
+        r"|\b[\w.-]+[\\/][\w.\\/-]+"
+        r"|\b[\w.-]+\.(?:py|pdf|txt|json|csv|db|env|pem|key)\b",
+        lambda match: match.group("dosage") or "[redacted]", value, flags=re.IGNORECASE,
+    )
+    return value
+
+
+def _build_transparency(
+    scored_chunks: List[Tuple[str, str, float]],
+    served_by: ServedByLayer,
+    chemicals_stripped: int = 0,
+    dosages_replaced: bool = False,
+) -> DiagnosticTransparency:
+    return DiagnosticTransparency(
+        chunks=[
+            {"id": _public_evidence_text(cid), "score": getattr(score, "raw_score", score),
+             "snippet": _public_evidence_text(text)[:160]}
+            for cid, text, score in scored_chunks
+        ],
+        served_by=served_by,
+        chemicals_stripped=chemicals_stripped,
+        dosages_replaced=dosages_replaced,
+    )
+
+
 def _sanitize_and_ground_llm_result(
     raw_result: Dict[str, Any],
     scored_chunks: List[Tuple[str, str, float]],
@@ -712,6 +756,8 @@ def _sanitize_and_ground_llm_result(
     explicit_context_phi = _extract_explicit_phi_from_context(combined_context_lower)
 
     grounded_dosages: List[Dict[str, Any]] = []
+    chemicals_stripped = 0
+    dosages_replaced = False
     raw_dosages = raw_result.get("safe_dosages")
     if isinstance(raw_dosages, list):
         for dosage in raw_dosages:
@@ -725,6 +771,7 @@ def _sanitize_and_ground_llm_result(
                 dose_text = str(dosage.get("dosage", "")).strip()
                 unit_text = str(dosage.get("unit", "")).strip() or "per manual"
                 if not dose_text or not _numbers_found_in_windows(dose_text, windows):
+                    dosages_replaced = True
                     dose_text = "As per manual - confirm with your local agriculture officer"
                     unit_text = "per manual"
 
@@ -748,6 +795,7 @@ def _sanitize_and_ground_llm_result(
                     }
                 )
             else:
+                chemicals_stripped += 1
                 logger.warning("STRIPPED UNGROUNDED CHEMICAL HALLUCINATION: %s", chem_name)
 
     confidence_raw = raw_result.get("confidence", scored_chunks[0][2] if scored_chunks else 0.75)
@@ -790,6 +838,7 @@ def _sanitize_and_ground_llm_result(
         disclaimer=disclaimer,
         is_verified=bool(raw_result.get("is_verified", True)),
         served_by=served_by,
+        transparency=_build_transparency(scored_chunks, served_by, chemicals_stripped, dosages_replaced),
         degraded=degraded,
         is_refusal=False,
         weather_summary=weather_summary,
@@ -1376,6 +1425,7 @@ def build_extractive_rag_answer(
         ),
         is_verified=True,
         served_by="extractive_rag",
+        transparency=_build_transparency(scored_chunks, "extractive_rag"),
         degraded=True,
         is_refusal=False,
         weather_summary=weather_summary,
@@ -1393,6 +1443,7 @@ def build_honest_refusal(
     language: str = "en",
     weather_summary: Optional[WeatherSummary] = None,
     reason_override: Optional[str] = None,
+    scored_chunks: Optional[List[Tuple[str, str, float]]] = None,
 ) -> VerifiedDiagnosticResponse:
     """Layer 4 (Honest Refusal): Return a safe, honest refusal when retrieval confidence is
     below threshold or all previous layers fail, providing the Kisan Call Centre number
@@ -1445,6 +1496,7 @@ def build_honest_refusal(
         disclaimer=disclaimer,
         is_verified=False,
         served_by="refusal",
+        transparency=_build_transparency(scored_chunks or [], "refusal"),
         degraded=True,
         is_refusal=True,
         weather_summary=weather_summary,
@@ -1583,6 +1635,7 @@ async def apply_guardrail(
             return build_honest_refusal(
                 crop_type=effective_crop_type,
                 top_score=top_score,
+                scored_chunks=scored_chunks,
                 language=language,
                 weather_summary=weather_summary,
             )
@@ -1615,6 +1668,7 @@ async def apply_guardrail(
                 return build_honest_refusal(
                     crop_type=effective_crop_type,
                     top_score=top_score,
+                    scored_chunks=scored_chunks,
                     language=language,
                     weather_summary=weather_summary,
                 )
@@ -1744,6 +1798,7 @@ async def apply_guardrail(
         return build_honest_refusal(
             crop_type=effective_crop_type,
             top_score=top_score,
+            scored_chunks=scored_chunks,
             language=language,
             weather_summary=weather_summary,
         )

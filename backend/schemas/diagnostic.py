@@ -30,7 +30,21 @@ ServedByLayer = Literal[
 ]
 
 
+class RetrievedChunkTransparency(BaseModel):
+    id: str
+    score: float = Field(description="Raw reranker logit, before sigmoid normalization.")
+    snippet: str = Field(max_length=160)
+
+
+class DiagnosticTransparency(BaseModel):
+    chunks: List[RetrievedChunkTransparency] = Field(default_factory=list)
+    served_by: ServedByLayer
+    chemicals_stripped: int = Field(default=0, ge=0)
+    dosages_replaced: bool = False
+
+
 class VerifiedDiagnosticResponse(BaseModel):
+    transparency: Optional[DiagnosticTransparency] = None
     pathogen: str = Field(..., description="Verified pathogen or condition label.")
     confidence: float = Field(..., ge=0.0, le=1.0, description="Final confidence score.")
     verified_treatment: str = Field(..., description="Treatment plan.")
