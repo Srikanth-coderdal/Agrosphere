@@ -1,8 +1,11 @@
 import os
+import re
 import secrets
 from pathlib import Path
 from dotenv import load_dotenv, find_dotenv
 from pydantic import BaseModel
+
+DEFAULT_GEMINI_MODEL_CHAIN = "gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite"
 
 # Load backend/.env strictly first, then fall back to find_dotenv() if needed
 _BACKEND_ENV_PATH = Path(__file__).resolve().parent / ".env"
@@ -24,7 +27,8 @@ class Settings(BaseModel):
         os.getenv("ALLOWED_ORIGINS", "http://localhost:3000")
     )
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
-    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
+    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+    GEMINI_MODEL_CHAIN: str = os.getenv("GEMINI_MODEL_CHAIN", DEFAULT_GEMINI_MODEL_CHAIN)
     GEMINI_TIMEOUT_SECONDS: float = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "9.0"))
     GEMINI_MAX_RETRIES: int = int(os.getenv("GEMINI_MAX_RETRIES", "2"))
     GEMINI_DAILY_QUOTA_LIMIT: int = int(os.getenv("GEMINI_DAILY_QUOTA_LIMIT", "1000"))
@@ -44,5 +48,31 @@ class Settings(BaseModel):
 
 
 settings = Settings()
+
+
+def get_gemini_model_chain() -> list[str]:
+    """Resolve the active model chain, including the legacy single-model override."""
+    chain_env = os.getenv("GEMINI_MODEL_CHAIN")
+    if chain_env is not None:
+        configured = chain_env
+    elif "GEMINI_MODEL" in os.environ:
+        configured = os.getenv("GEMINI_MODEL") or settings.GEMINI_MODEL
+    else:
+        configured = settings.GEMINI_MODEL_CHAIN
+
+    models = list(dict.fromkeys(model.strip() for model in configured.split(",") if model.strip()))
+    return models or [settings.GEMINI_MODEL]
+
+
+def gemini_generation_config(model_name: str, temperature: float) -> dict[str, object]:
+    """Build JSON output config, leaving Gemini 3.6+ sampling at provider defaults."""
+    config: dict[str, object] = {"response_mime_type": "application/json"}
+    version = re.match(r"^gemini-(\d+)\.(\d+)(?:-|$)", model_name)
+    uses_provider_sampling_defaults = bool(
+        version and (int(version.group(1)) > 3 or (int(version.group(1)) == 3 and int(version.group(2)) >= 6))
+    )
+    if not uses_provider_sampling_defaults:
+        config["temperature"] = temperature
+    return config
 
 

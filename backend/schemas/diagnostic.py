@@ -39,6 +39,7 @@ class RetrievedChunkTransparency(BaseModel):
 class DiagnosticTransparency(BaseModel):
     chunks: List[RetrievedChunkTransparency] = Field(default_factory=list)
     served_by: ServedByLayer
+    model_used: Optional[str] = None
     chemicals_stripped: int = Field(default=0, ge=0)
     dosages_replaced: bool = False
 

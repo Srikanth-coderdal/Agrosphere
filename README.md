@@ -18,7 +18,7 @@ This repository demonstrates retrieval and answer guardrails. It does not establ
 
 | Claim | Evidence |
 | --- | --- |
-| The local full test suite passed on the rerun, with warnings. | `python -m pytest tests -q`: `152 passed, 3 warnings in 121.33s (0:02:01)`. The initial sandbox run reported `5 failed, 140 passed, 3 warnings in 84.65s (0:01:24)` because Windows blocked Git Bash in the startup-script tests. The rerun used the same command outside that sandbox. This is local evidence, not CI status. |
+| The local full test suite passed on the rerun, with warnings. | `python -m pytest tests -q`: `160 passed, 3 warnings in 61.94s` (13 December 2026; latest verified local full-suite run). An earlier sandbox run reported `5 failed, 140 passed, 3 warnings in 84.65s (0:01:24)` because Windows blocked Git Bash in the startup-script tests; the later verified run supersedes that result. This is local evidence, not CI status. |
 | The retrieval evaluation is small and language-dependent. | `python eval_retrieval.py --dataset eval_golden_questions.json`: 50 queries; 35 in-corpus and 15 out-of-corpus. The in-corpus language groups were 23 English and 12 Tamil questions. |
 | Hybrid retrieval with reranking performs better on English than Tamil in this evaluation. | Reported English Hit@1: `0.739`, Hit@5: `0.826`, MRR: `0.764`; Tamil Hit@1, Hit@5, and MRR: `0.000`. These are retrieval results against [the supplied labels](eval_golden_questions.json), not diagnosis accuracy. |
 | Retrieval combines dense search, lexical search, and reranking. | [extension_db.py](backend/services/extension_db.py) implements Chroma retrieval, BM25, reciprocal-rank fusion, and a cross-encoder reranker. [eval_retrieval.py](eval_retrieval.py) compares these modes. |

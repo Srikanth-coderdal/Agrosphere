@@ -17,7 +17,7 @@ from google import genai
 from google.genai import types
 from google.genai.errors import ServerError
 
-from config import settings
+from config import gemini_generation_config, get_gemini_model_chain, settings
 from schemas.diagnostic import (
     DiagnosticTransparency,
     SafeDosage,
@@ -30,6 +30,8 @@ from services.quota_manager import (
     HEAVY_REQUEST_SEMAPHORE,
     circuit_breaker,
     enforce_user_daily_scan_limit,
+    get_circuit_breaker,
+    is_gemini_429_or_503,
     quota_ledger,
     reset_all_quotas_and_breakers,
     user_scan_limiter,
@@ -61,8 +63,12 @@ OLLAMA_ENABLED: bool = getattr(settings, "OLLAMA_ENABLED", False)
 MAX_CACHE_ENTRIES = 256
 SEMANTIC_SIMILARITY_THRESHOLD = 0.55
 
-_MODEL = getattr(settings, "GEMINI_MODEL", "gemini-3.6-flash")
 _client = genai.Client(api_key=settings.GEMINI_API_KEY or "unconfigured-key")
+
+
+def _configured_gemini_model_chain() -> List[str]:
+    """Resolve the configured model chain while honoring legacy GEMINI_MODEL overrides."""
+    return get_gemini_model_chain()
 
 _BASE_PROMPT = """You are Agrosphere's Expert Agricultural Vision AI.IMPORTANT: For pre_harvest_interval_days, only output a value if the Extension Context explicitly states it. If it is not mentioned, output null. Do not estimate, infer, or use general knowledge for this field — an incorrect pre-harvest interval can cause real crop or food-safety harm.
 Analyze the image and return a JSON object.
@@ -628,18 +634,18 @@ async def predict_crop_from_image(
         logger.info("Diverting non-essential crop auto-detection due to quota (>85%) or open circuit breaker.")
         return farmer_fallback_query(farmer_comment)
 
+    model_name = _configured_gemini_model_chain()[0]
     try:
         quota_ledger.record_call()
         resp = await asyncio.wait_for(
             _client.aio.models.generate_content(
-                model=_MODEL,
+                model=model_name,
                 contents=[
                     types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
                     _CROP_PREDICT_PROMPT,
                 ],
                 config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.1,
+                    **gemini_generation_config(model_name, temperature=0.1)
                 ),
             ),
             timeout=min(GEMINI_TIMEOUT_SECONDS, 9.0),
@@ -913,100 +919,95 @@ async def call_gemini_primary(
     max_retries: Optional[int] = None,
     is_probe: bool = False,
 ) -> VerifiedDiagnosticResponse:
-    """Layer 1: Call Gemini primary model with an 8–10s timeout and up to 2 retries
-    with jittered exponential backoff, honoring the Retry-After header and updating
-    the Quota Ledger & Circuit Breaker."""
+    """Try the configured Gemini model chain within the shared Layer 1 deadline."""
     effective_timeout = float(
         timeout_seconds
         if timeout_seconds is not None
         else getattr(settings, "GEMINI_TIMEOUT_SECONDS", GEMINI_TIMEOUT_SECONDS)
     )
-    if is_probe:
-        # Single probe request when circuit breaker is in HALF_OPEN state
-        effective_retries = 0
-    else:
-        effective_retries = int(
-            max_retries
-            if max_retries is not None
-            else getattr(settings, "GEMINI_MAX_RETRIES", GEMINI_MAX_RETRIES)
-        )
-        # Cap retries at 2 per specification (1 initial attempt + up to 2 retries = 3 total attempts)
-        effective_retries = max(0, min(2, effective_retries))
+    effective_retries = int(
+        max_retries
+        if max_retries is not None
+        else getattr(settings, "GEMINI_MAX_RETRIES", GEMINI_MAX_RETRIES)
+    )
+    effective_retries = 0 if is_probe else max(0, min(2, effective_retries))
 
     last_exc: Optional[BaseException] = None
-    total_attempts = 1 + effective_retries
     started_at = asyncio.get_running_loop().time()
+    models = _configured_gemini_model_chain()
+    for model_index, model_name in enumerate(models):
+        breaker = get_circuit_breaker(model_name)
+        allowed, model_probe = breaker.allow_request()
+        if not allowed:
+            logger.info("Skipping Gemini model %s because its circuit breaker is open.", model_name)
+            continue
 
-    for attempt_idx in range(total_attempts):
-        time_left = LAYER1_TOTAL_BUDGET_SECONDS - (asyncio.get_running_loop().time() - started_at)
-        if attempt_idx > 0 and time_left < 1.0:
-            logger.warning("Layer 1 time budget used up; failing over.")
-            break
-        attempt_timeout = max(1.0, min(effective_timeout, time_left))
-        if attempt_idx > 0 and circuit_breaker.is_tripped():
-            logger.warning("Circuit breaker tripped during retry loop; aborting remaining Gemini retries.")
-            break
-
-        try:
-            quota_ledger.record_call()
-            response = await asyncio.wait_for(
-                _client.aio.models.generate_content(
-                    model=_MODEL,
-                    contents=[
-                        types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
-                        prompt,
-                    ],
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        temperature=0.2,
-                    ),
-                ),
-                timeout=attempt_timeout,
-            )
-            raw_text = (response.text or "").strip()
-            parsed = json.loads(raw_text)
-            sanitized = _sanitize_and_ground_llm_result(
-                raw_result=parsed,
-                scored_chunks=scored_chunks,
-                citation_ids=citation_ids,
-                weather_summary=weather_summary,
-                served_by="gemini",
-                degraded=False,
-            )
-            circuit_breaker.record_success()
-            return sanitized
-        except Exception as exc:
-            last_exc = exc
-            new_cb_state = circuit_breaker.record_failure(exc)
-            if new_cb_state == "OPEN":
-                logger.warning(
-                    "Circuit breaker is now OPEN after Gemini error (%s). Failing over immediately.",
-                    exc,
-                )
+        model_retries = 0 if model_probe or (is_probe and model_index == 0) else effective_retries
+        transient_failure = False
+        for attempt_idx in range(model_retries + 1):
+            time_left = LAYER1_TOTAL_BUDGET_SECONDS - (asyncio.get_running_loop().time() - started_at)
+            if time_left <= 0:
+                logger.warning("Layer 1 total time budget used up; failing over.")
                 break
-            if attempt_idx < effective_retries:
+            attempt_timeout = min(effective_timeout, time_left)
+
+            try:
+                quota_ledger.record_call()
+                response = await asyncio.wait_for(
+                    _client.aio.models.generate_content(
+                        model=model_name,
+                        contents=[
+                            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+                            prompt,
+                        ],
+                        config=types.GenerateContentConfig(
+                            **gemini_generation_config(model_name, temperature=0.2)
+                        ),
+                    ),
+                    timeout=attempt_timeout,
+                )
+                raw_text = (response.text or "").strip()
+                parsed = json.loads(raw_text)
+                sanitized = _sanitize_and_ground_llm_result(
+                    raw_result=parsed,
+                    scored_chunks=scored_chunks,
+                    citation_ids=citation_ids,
+                    weather_summary=weather_summary,
+                    served_by="gemini",
+                    degraded=False,
+                )
+                breaker.record_success()
+                if sanitized.transparency is not None:
+                    sanitized.transparency.model_used = model_name
+                return sanitized
+            except Exception as exc:
+                last_exc = exc
+                breaker.record_failure(exc)
+                if isinstance(exc, (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException)) or is_gemini_429_or_503(exc):
+                    retry_after = _extract_retry_after(exc)
+                    if retry_after is not None and retry_after > MAX_SINGLE_WAIT_SECONDS:
+                        logger.warning("Gemini model %s Retry-After exceeds cap; moving to next model.", model_name)
+                    if len(models) > 1:
+                        transient_failure = True
+                        break
+
+                if attempt_idx >= model_retries:
+                    break
                 retry_after = _extract_retry_after(exc)
                 if retry_after is not None and retry_after > MAX_SINGLE_WAIT_SECONDS:
-                    logger.warning("Gemini asked for a long wait (%s s); failing over now.", retry_after)
+                    logger.warning("Gemini asked for a long wait (%s s); moving to next model.", retry_after)
                     break
                 delay = _compute_backoff_delay(attempt_idx, retry_after)
-                if (asyncio.get_running_loop().time() - started_at) + delay >= LAYER1_TOTAL_BUDGET_SECONDS:
+                time_left = LAYER1_TOTAL_BUDGET_SECONDS - (asyncio.get_running_loop().time() - started_at)
+                if delay >= time_left:
                     break
-                logger.warning(
-                    "Layer 1 (Gemini) attempt %d/%d failed (%s). Retrying in %.2fs (retry_after=%s)...",
-                    attempt_idx + 1,
-                    total_attempts,
-                    exc,
-                    delay,
-                    retry_after,
-                )
+                logger.warning("Gemini model %s attempt failed (%s); retrying in %.2fs.", model_name, exc, delay)
                 await asyncio.sleep(delay)
-            else:
-                logger.warning(
-                    "Layer 1 (Gemini) exhausted all %d attempts (%s). Failing over to Layer 2.",
-                    total_attempts,
-                    exc,
-                )
+
+            if LAYER1_TOTAL_BUDGET_SECONDS - (asyncio.get_running_loop().time() - started_at) <= 0:
+                break
+        if transient_failure:
+            logger.info("Moving to next Gemini model after transient failure from %s.", model_name)
 
     raise RuntimeError(f"Layer 1 Gemini primary failed: {last_exc}") from last_exc
 
@@ -1696,9 +1697,8 @@ async def apply_guardrail(
             )
         )
 
-        cb_allowed, cb_is_probe = circuit_breaker.allow_request()
         elapsed_before_l1 = time.monotonic() - pipeline_start
-        if cb_allowed and (fallback_deadline - elapsed_before_l1) > 0.0:
+        if (fallback_deadline - elapsed_before_l1) > 0.0:
             try:
                 gemini_resp = await call_gemini_primary(
                     image_bytes=image_bytes,
@@ -1707,7 +1707,6 @@ async def apply_guardrail(
                     scored_chunks=scored_chunks,
                     citation_ids=citation_ids,
                     weather_summary=weather_summary,
-                    is_probe=cb_is_probe,
                 )
                 store_cached_answer(
                     crop_type=effective_crop_type,
@@ -1721,11 +1720,7 @@ async def apply_guardrail(
             except Exception as layer1_exc:
                 logger.warning("Layer 1 (Gemini) unavailable (%s). Failing over to Layer 2 (Ollama).", layer1_exc)
         else:
-            if not cb_allowed:
-                logger.warning(
-                    "Circuit breaker is OPEN (%.1fs remaining until probe); diverting directly to Layer 2/Layer 3.",
-                    circuit_breaker.seconds_until_probe(),
-                )
+            logger.warning("Combined fallback deadline already consumed; skipping Gemini.")
 
         # ── LAYER 2: Low-RAM Local Fallback (Ollama qwen2.5-coder:1.5b) ────────
         ollama_enabled = os.getenv(

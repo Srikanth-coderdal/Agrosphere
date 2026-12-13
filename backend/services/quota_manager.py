@@ -576,7 +576,19 @@ class GeminiCircuitBreaker:
 # ── Global Singletons & Helpers ───────────────────────────────────────────────
 quota_ledger = QuotaLedger()
 user_scan_limiter = UserScanRateLimiter()
-circuit_breaker = GeminiCircuitBreaker()
+circuit_breakers: Dict[str, GeminiCircuitBreaker] = {}
+
+
+def get_circuit_breaker(model_name: str) -> GeminiCircuitBreaker:
+    """Return the independent Gemini circuit breaker for a model."""
+    with _STATE_LOCK:
+        if model_name not in circuit_breakers:
+            circuit_breakers[model_name] = GeminiCircuitBreaker()
+        return circuit_breakers[model_name]
+
+
+# Backward-compatible alias for the original single-model default.
+circuit_breaker = get_circuit_breaker("gemini-3.6-flash")
 
 
 def enforce_user_daily_scan_limit(
@@ -592,7 +604,9 @@ def reset_all_quotas_and_breakers(db: Optional[Session] = None) -> None:
     """Reset QuotaLedger, UserScanRateLimiter, and GeminiCircuitBreaker."""
     quota_ledger.reset(db=db)
     user_scan_limiter.reset(db=db)
-    circuit_breaker.reset()
+    for breaker in circuit_breakers.values():
+        breaker.reset()
     quota_ledger.reset(db=db)
     user_scan_limiter.reset(db=db)
-    circuit_breaker.reset()
+    for breaker in circuit_breakers.values():
+        breaker.reset()

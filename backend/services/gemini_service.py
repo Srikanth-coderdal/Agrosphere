@@ -6,12 +6,11 @@ from fastapi import HTTPException
 from google import genai
 from google.genai import types
 
-from config import settings
+from config import gemini_generation_config, get_gemini_model_chain, settings
 
 logger = logging.getLogger(__name__)
 
 # ── Google GenAI SDK (google-genai) ───────────────────────────────────────────
-_MODEL = getattr(settings, "GEMINI_MODEL", "gemini-3.6-flash")
 _client = genai.Client(api_key=settings.GEMINI_API_KEY)
 
 _VALID_STATUSES = {
@@ -191,17 +190,17 @@ async def analyze_crop_image(
     comprehensive farm-visual analysis matching ScanResponse.
     """
     user_text = _build_prompt(farmer_comment, language)
+    model_name = get_gemini_model_chain()[0]
 
     try:
         response = await _client.aio.models.generate_content(
-            model=_MODEL,
+            model=model_name,
             contents=[
                 types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
                 user_text,
             ],
             config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                temperature=0.2,
+                **gemini_generation_config(model_name, temperature=0.2)
             ),
         )
     except Exception as exc:
