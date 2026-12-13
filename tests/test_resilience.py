@@ -224,6 +224,10 @@ def test_circuit_breaker_trigger_3_failing_requests_skip_gemini_during_cooldown(
     subsequent requests skip Gemini entirely during the 60-second cooldown period."""
     fake_now = 5000.0
 
+    # This test exercises one shared model breaker across requests. Multi-model
+    # failover is covered separately in tests/test_model_chain.py.
+    monkeypatch.setenv("GEMINI_MODEL_CHAIN", "gemini-3.6-flash")
+
     def fake_clock() -> float:
         return fake_now
 

@@ -182,6 +182,8 @@ def test_layer0_exact_and_semantic_cache_zero_compute(monkeypatch):
 
 # ── 2. Layer 1: Gemini Timeout (8–10s), Max 2 Retries, Jittered Backoff & Retry-After ──
 def test_layer1_retries_with_retry_after_header_and_succeeds(monkeypatch):
+    # This test exercises retries within one model, not multi-model chain failover.
+    monkeypatch.setenv("GEMINI_MODEL_CHAIN", "gemini-3.6-flash")
     assert 8.0 <= GEMINI_TIMEOUT_SECONDS <= 10.0
     assert GEMINI_MAX_RETRIES == 2
 
@@ -638,6 +640,8 @@ def test_heavy_request_semaphore_limits_concurrency_to_3(monkeypatch):
 def test_circuit_breaker_trips_after_3_errors_diverts_for_60s_and_probes(monkeypatch):
     from services.quota_manager import circuit_breaker
 
+    # circuit_breaker is the compatibility alias for gemini-3.6-flash.
+    monkeypatch.setenv("GEMINI_MODEL_CHAIN", "gemini-3.6-flash")
     fake_now = 1000.0
 
     def fake_clock() -> float:

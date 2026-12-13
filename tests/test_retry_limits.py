@@ -20,6 +20,9 @@ def make_tables():
 
 
 def test_long_retry_after_fails_over_without_sleeping(monkeypatch):
+    # A single-model chain makes the long Retry-After path's expected one-call
+    # behavior independent of the configured production fallback chain.
+    monkeypatch.setenv("GEMINI_MODEL_CHAIN", "gemini-3.6-flash")
     sleeps = []
     attempts = 0
 
