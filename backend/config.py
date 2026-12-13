@@ -12,7 +12,17 @@ else:
     load_dotenv(find_dotenv())
 
 
+def parse_allowed_origins(value: str) -> list[str]:
+    origins = [origin.strip() for origin in value.split(",") if origin.strip()]
+    if any("*" in origin for origin in origins):
+        raise ValueError("ALLOWED_ORIGINS must contain explicit origins, never wildcards")
+    return origins
+
+
 class Settings(BaseModel):
+    ALLOWED_ORIGINS: list[str] = parse_allowed_origins(
+        os.getenv("ALLOWED_ORIGINS", "http://localhost:3000")
+    )
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
     GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.6-flash")
     GEMINI_TIMEOUT_SECONDS: float = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "9.0"))

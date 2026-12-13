@@ -1,0 +1,33 @@
+# Allow only backend source code and the runtime installation/startup inputs.
+**
+!backend/
+!backend/*.py
+!backend/requirements.txt
+!backend/start.sh
+!backend/schemas/
+!backend/schemas/*.py
+!backend/routers/
+!backend/routers/*.py
+!backend/services/
+!backend/services/*.py
+!backend/models/
+!backend/models/*.py
+
+# Explicit defense in depth: never send secrets or runtime data to the builder.
+**/.env*
+**/*.db
+**/*.db-*
+**/*.sqlite*
+**/*.bak
+**/*.pkl
+**/.chroma
+**/node_modules
+**/venv
+**/.venv
+**/__pycache__
+!backend/data/
+!backend/data/pdfs/
+!backend/data/pdfs/*.pdf
+backend/data/consented_uploads
+ml/experiments
+.git

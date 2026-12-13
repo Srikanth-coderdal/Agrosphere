@@ -7,8 +7,10 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 import pytest
-import torch
-import torch.nn as nn
+torch = pytest.importorskip("torch")
+nn = pytest.importorskip("torch.nn")
+pytest.importorskip("torchvision")
+pytest.importorskip("sklearn")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:

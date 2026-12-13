@@ -18,6 +18,12 @@ from pathlib import Path
 from typing import List, Tuple
 
 import pytest
+
+pytest.importorskip("torch")
+pytest.importorskip("torchvision")
+pytest.importorskip("sklearn")
+pytest.importorskip("onnx")
+pytest.importorskip("onnxscript")
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -40,6 +46,11 @@ from services.ensemble_service import (
     resolve_ensemble_decision,
     run_ensemble_diagnostic,
 )
+
+
+@pytest.fixture(autouse=True)
+def isolate_retrieval_warmup(monkeypatch):
+    monkeypatch.setattr("main.load_retrieval_resources", lambda: None)
 
 
 def _build_llm_response(

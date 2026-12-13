@@ -36,6 +36,15 @@ def _sigmoid(x: float) -> float:
     return 1.0 / (1.0 + math.exp(-x))
 
 
+class RerankerScore(float):
+    """Keep normalized numeric behavior while carrying the original logit for provenance."""
+
+    def __new__(cls, raw_score: float):
+        score = super().__new__(cls, _sigmoid(raw_score))
+        score.raw_score = raw_score
+        return score
+
+
 def _tokenize(text: str) -> List[str]:
     """Tokenize corpus preserving hyphenated agronomic terms (e.g. pre-harvest, Alternaria-blight)."""
     return re.findall(r"\b\w+(?:-\w+)*\b", text.lower())
@@ -52,6 +61,13 @@ def _get_reranker():
 
 def get_chroma_collection():
     return _client.get_or_create_collection(name=_collection_name)
+
+
+def load_retrieval_resources() -> None:
+    """Warm retrieval resources; an empty corpus must not be marked ready."""
+    if get_chroma_collection().count() == 0:
+        raise RuntimeError("Vector store is empty; ingest the PDF corpus before serving scans")
+    _get_reranker()
 
 
 def _reset_bm25_cache():
@@ -140,7 +156,7 @@ async def rerank_chunks(query_text: str, doc_ids: List[str], doc_texts: List[str
     loop = asyncio.get_event_loop()
     raw_scores = await loop.run_in_executor(None, reranker.predict, pairs)
 
-    scores = [_sigmoid(float(s)) for s in raw_scores]
+    scores = [RerankerScore(float(s)) for s in raw_scores]
     ranked = sorted(zip(doc_ids, doc_texts, scores), key=lambda x: x[2], reverse=True)
     return ranked[:final_k]
 

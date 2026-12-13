@@ -1,4 +1,6 @@
 from contextlib import asynccontextmanager
+import asyncio
+import logging
 from pathlib import Path
 from typing import Optional
 import httpx
@@ -14,6 +16,7 @@ else:
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from config import settings
 from database import Base, engine, get_db
@@ -23,6 +26,7 @@ from routers import auth, irrigation, urban_gardening, yield_estimator
 from schemas.diagnostic import VerifiedDiagnosticResponse, WeatherSummary
 from services.auth_service import get_current_user
 from services.ensemble_service import get_local_classifier
+from services.extension_db import load_retrieval_resources
 from services.quota_manager import enforce_user_daily_scan_limit
 from services.rag_guardrail import apply_guardrail
 from services.upload_security import (
@@ -38,11 +42,34 @@ from sqlalchemy.orm import Session
 Base.metadata.create_all(bind=engine)
 
 # ── DB table auto-creation & ONNX classifier pre-load on startup ──────────────
+async def warm_retrieval(app: FastAPI) -> None:
+    try:
+        await asyncio.to_thread(load_retrieval_resources)
+    except Exception:
+        logging.getLogger(__name__).exception("Retrieval warmup failed; readiness remains unavailable")
+    else:
+        app.state.retrieval_ready = True
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app.state.retrieval_ready = False
     Base.metadata.create_all(bind=engine)
-    app.state.onnx_classifier_ready = get_local_classifier().is_ready()
-    yield
+    try:
+        app.state.onnx_classifier_ready = get_local_classifier().is_ready()
+    except Exception as exc:
+        logging.getLogger(__name__).warning("ONNX classifier readiness check failed: %s", exc)
+        app.state.onnx_classifier_ready = False
+    warmup = asyncio.create_task(warm_retrieval(app))
+    try:
+        yield
+    finally:
+        warmup.cancel()
+        try:
+            await warmup
+        except asyncio.CancelledError:
+            pass
+        app.state.retrieval_ready = False
 
 
 app = FastAPI(
@@ -55,7 +82,7 @@ app = FastAPI(
 # ── CORS ──────────────────────────────────────────────────────────────────────
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=settings.ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -79,6 +106,15 @@ async def health_check():
 
 
 # ── Crop Disease Scanner ──────────────────────────────────────────────────────
+@app.get("/api/ready", tags=["System"])
+async def readiness_check():
+    ready = getattr(app.state, "retrieval_ready", False)
+    return JSONResponse(
+        status_code=200 if ready else 503,
+        content={"status": "ready" if ready else "not_ready"},
+    )
+
+
 @app.post("/api/scan", response_model=VerifiedDiagnosticResponse, tags=["Disease Scanner"])
 async def scan_crop(
     image: UploadFile = File(..., description="Crop leaf image (.jpg, .jpeg, .png, .webp)"),

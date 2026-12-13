@@ -3,8 +3,11 @@
 import sys
 from pathlib import Path
 
-import torch
-from torchvision import transforms
+import pytest
+
+torch = pytest.importorskip("torch")
+transforms = pytest.importorskip("torchvision.transforms")
+pytest.importorskip("sklearn")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:

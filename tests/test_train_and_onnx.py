@@ -5,8 +5,14 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import torch
-import torch.nn as nn
+import pytest
+
+torch = pytest.importorskip("torch")
+nn = pytest.importorskip("torch.nn")
+pytest.importorskip("torchvision")
+pytest.importorskip("sklearn")
+pytest.importorskip("onnx")
+pytest.importorskip("onnxscript")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:

@@ -3,6 +3,12 @@
 import sys
 from pathlib import Path
 
+import pytest
+
+pytest.importorskip("torch")
+pytest.importorskip("torchvision")
+pytest.importorskip("sklearn")
+
 import numpy as np
 from PIL import Image
 

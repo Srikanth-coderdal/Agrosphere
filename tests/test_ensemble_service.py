@@ -7,6 +7,12 @@ from typing import List, Tuple
 
 import numpy as np
 import pytest
+
+pytest.importorskip("torch")
+pytest.importorskip("torchvision")
+pytest.importorskip("sklearn")
+pytest.importorskip("onnx")
+pytest.importorskip("onnxscript")
 from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
