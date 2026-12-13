@@ -5,7 +5,7 @@ from pathlib import Path
 from dotenv import load_dotenv, find_dotenv
 from pydantic import BaseModel
 
-DEFAULT_GEMINI_MODEL_CHAIN = "gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite"
+DEFAULT_GEMINI_MODEL_CHAIN = "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.6-flash"
 
 # Load backend/.env strictly first, then fall back to find_dotenv() if needed
 _BACKEND_ENV_PATH = Path(__file__).resolve().parent / ".env"
@@ -27,7 +27,7 @@ class Settings(BaseModel):
         os.getenv("ALLOWED_ORIGINS", "http://localhost:3000")
     )
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
-    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
     GEMINI_MODEL_CHAIN: str = os.getenv("GEMINI_MODEL_CHAIN", DEFAULT_GEMINI_MODEL_CHAIN)
     GEMINI_TIMEOUT_SECONDS: float = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "9.0"))
     GEMINI_MAX_RETRIES: int = int(os.getenv("GEMINI_MAX_RETRIES", "2"))

@@ -61,10 +61,9 @@ def test_default_model_chain_is_used_when_no_model_env_override(monkeypatch):
     monkeypatch.setattr(rag_guardrail.settings, "GEMINI_MODEL_CHAIN", DEFAULT_GEMINI_MODEL_CHAIN)
 
     assert rag_guardrail._configured_gemini_model_chain() == [
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
+        "gemini-3.6-flash",
     ]
 
 
@@ -77,7 +76,13 @@ def test_gemini_38_uses_provider_sampling_defaults():
     }
 
 
-def test_gemini_38_falls_back_across_default_chain(monkeypatch):
+def test_explicit_gemini_38_model_chain_is_preserved(monkeypatch):
+    _configure_chain(monkeypatch, "gemini-3.8-flash")
+
+    assert rag_guardrail._configured_gemini_model_chain() == ["gemini-3.8-flash"]
+
+
+def test_default_chain_falls_back_in_configured_order(monkeypatch):
     monkeypatch.delenv("GEMINI_MODEL_CHAIN", raising=False)
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
     monkeypatch.setattr(rag_guardrail.settings, "GEMINI_MODEL_CHAIN", DEFAULT_GEMINI_MODEL_CHAIN)
@@ -85,7 +90,7 @@ def test_gemini_38_falls_back_across_default_chain(monkeypatch):
 
     async def mocked_generate_content(*, model, **kwargs):
         calls.append(model)
-        if model != "gemini-3.5-flash-lite":
+        if model != "gemini-3.6-flash":
             raise RuntimeError("503 Service Unavailable")
         return SimpleNamespace(text=_raw_answer())
 
@@ -96,8 +101,8 @@ def test_gemini_38_falls_back_across_default_chain(monkeypatch):
         rag_guardrail.call_gemini_primary(b"x", "image/jpeg", "prompt", _chunks(), ["doc_1"])
     )
 
-    assert calls == ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
-    assert result.transparency.model_used == "gemini-3.5-flash-lite"
+    assert calls == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash"]
+    assert result.transparency.model_used == "gemini-3.6-flash"
 
 
 def test_first_model_503_moves_to_second_model_and_counts_each_call(monkeypatch):
