@@ -1,213 +1,82 @@
-<div align="center">
-  <img
-    src="https://capsule-render.vercel.app/api?type=waving&color=0:1B4332,50:2D6A4F,100:52B788&height=220&section=header&text=Agrosphere&fontSize=64&fontColor=ffffff&fontAlignY=35&desc=AI%20%C3%97%20Precision%20Agriculture%20%C3%97%20Hyper-Local%20Telemetry&descAlignY=55&descSize=18&animation=fadeIn"
-    alt="Agrosphere — AI-powered agricultural intelligence"
-    width="100%"
-  />
+# AgroSphere
 
-  <br />
+AgroSphere is an agricultural advisory prototype with a Next.js interface and a FastAPI backend. The scan workflow combines a crop selection, farmer observations, an uploaded image, and retrieved manual passages. Its implementation is in [the scan API](backend/main.py), [the answer pipeline](backend/services/rag_guardrail.py), and [the scan interface](frontend/app/scan/page.tsx).
 
-  <!-- Tech Stack Badges -->
-  <a href="https://ai.google.dev/"><img src="https://img.shields.io/badge/Model-Gemini%203.6%20Flash-4285F4?style=for-the-badge&logo=google&logoColor=white" alt="Gemini 3.6 Flash" /></a>
-  <a href="https://www.trychroma.com/"><img src="https://img.shields.io/badge/Vector%20RAG-ChromaDB-FF6600?style=for-the-badge&logo=databricks&logoColor=white" alt="ChromaDB RAG" /></a>
-  <a href="https://nextjs.org/"><img src="https://img.shields.io/badge/Next.js-15-000000?style=for-the-badge&logo=nextdotjs&logoColor=white" alt="Next.js 15" /></a>
-  <a href="https://fastapi.tiangolo.com/"><img src="https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="FastAPI" /></a>
-  <a href="https://open-meteo.com/"><img src="https://img.shields.io/badge/Telemetry-Open--Meteo-007ACC?style=for-the-badge&logo=icloud&logoColor=white" alt="Open-Meteo Weather API" /></a>
-  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=FFD43B" alt="Python 3.12" /></a>
+This repository demonstrates retrieval and answer guardrails. It does not establish field diagnosis accuracy, agronomic certification, production readiness, or a guarantee against hallucinations. Confirm chemical dosage and pre-harvest interval with an agriculture officer before acting on an answer.
 
-  <br /><br />
+## Current limits
 
-  <h3>
-    <em>Real-time crop intelligence that scans pathogens, verifies RAG safety, predicts weather advisories — and operates offline.</em>
-  </h3>
+- **The local photo classifier is not trained and is not used for diagnosis.** Its [metadata](models/leaf_classifier_meta.json) identifies it as `minimal_dummy_cnn`. The scan endpoint calls `apply_guardrail`, not the local classifier. Gemini can receive the uploaded image; that is separate from the untrained local classifier. A classifier readiness flag is not evidence of diagnostic accuracy.
+- **Retrieval is tuned for English, and Tamil queries mostly miss.** The evaluation below shows this limitation despite the interface and prompts supporting Tamil. Do not interpret Tamil UI support as validated Tamil retrieval.
+- **The corpus is one TNAU PDF:** `TNAU Major Diseases of Horticultural Crops Book.pdf` in [backend/data/pdfs](backend/data/pdfs). This is the local corpus inventory, not evidence of certification, comprehensive crop coverage, or current pesticide approval.
+- **The evaluation set is small.** It contains 50 questions, including 35 in-corpus and 15 out-of-corpus questions. The reported retrieval metrics use the in-corpus questions and their expected document labels. They do not measure treatment safety, image diagnosis, or performance on unseen field cases.
+- End-to-end latency, container memory needs, and field reliability have not been measured here. The test-suite duration below is not scan latency.
 
-  <p>
-    Production-grade AI agriculture stack: Next.js frontend · FastAPI brain · Gemini 3.6 Flash multimodal vision · ChromaDB vector guardrails · Open-Meteo telemetry.
-  </p>
+## Claim | Evidence
 
-  <p>
-    <a href="#-quick-start"><strong>Get Started →</strong></a>
-    &nbsp;·&nbsp;
-    <a href="#-core-intelligence-stack"><strong>Intelligence Stack</strong></a>
-    &nbsp;·&nbsp;
-    <a href="#-architecture"><strong>System Architecture</strong></a>
-    &nbsp;·&nbsp;
-    <a href="#-judges-highlight--key-innovations"><strong>Judges' Highlights</strong></a>
-  </p>
-</div>
+| Claim | Evidence |
+| --- | --- |
+| The local full test suite passed on the rerun, with warnings. | `python -m pytest tests -q`: `152 passed, 3 warnings in 121.33s (0:02:01)`. The initial sandbox run reported `5 failed, 140 passed, 3 warnings in 84.65s (0:01:24)` because Windows blocked Git Bash in the startup-script tests. The rerun used the same command outside that sandbox. This is local evidence, not CI status. |
+| The retrieval evaluation is small and language-dependent. | `python eval_retrieval.py --dataset eval_golden_questions.json`: 50 queries; 35 in-corpus and 15 out-of-corpus. The in-corpus language groups were 23 English and 12 Tamil questions. |
+| Hybrid retrieval with reranking performs better on English than Tamil in this evaluation. | Reported English Hit@1: `0.739`, Hit@5: `0.826`, MRR: `0.764`; Tamil Hit@1, Hit@5, and MRR: `0.000`. These are retrieval results against [the supplied labels](eval_golden_questions.json), not diagnosis accuracy. |
+| Retrieval combines dense search, lexical search, and reranking. | [extension_db.py](backend/services/extension_db.py) implements Chroma retrieval, BM25, reciprocal-rank fusion, and a cross-encoder reranker. [eval_retrieval.py](eval_retrieval.py) compares these modes. |
+| The answer pipeline has chemical, dosage, and pre-harvest-interval checks and can refuse. | [rag_guardrail.py](backend/services/rag_guardrail.py) contains grounding, dosage replacement, extractive answers, and refusal paths. [Dosage tests](tests/test_dosage_grounding.py) and [pipeline tests](tests/test_layered_pipeline.py) exercise selected cases. These checks do not prove absence of hallucinations. |
+| Fallback is conditional, not instant. | [rag_guardrail.py](backend/services/rag_guardrail.py) implements cache lookup, Gemini retries and backoff, an optional Ollama fallback, extractive answers, and refusal. Retry limits and deadline handling are covered by [retry tests](tests/test_retry_limits.py) and [fallback-budget tests](tests/test_fallback_budget.py). |
+| Weather inputs differ between endpoints. | In [main.py](backend/main.py), the scan requests current temperature, daily maximum temperature, and precipitation totals. The separate `/api/weather` endpoint also requests current relative humidity. Neither request includes wind. The scan advisory uses precipitation totals, not a measured wind-based spray window or precipitation probability. |
+| Scan results expose answer provenance. | [TransparencyPanel.tsx](frontend/app/components/TransparencyPanel.tsx) and [the scan page](frontend/app/scan/page.tsx) render the serving layer, retrieved snippets, raw reranker scores, and reported guardrail actions. [Transparency tests](tests/test_transparency.py) cover backend reporting and redaction. |
+| Offline support queues scans for later submission. | [syncManager.ts](frontend/lib/syncManager.ts) stores queued scans in IndexedDB; [useOfflineSync.ts](frontend/hooks/useOfflineSync.ts) listens for reconnection. This does not provide offline image diagnosis. |
+| The owner directed the work, with AI-tool assistance. | The owner-provided account in “How I used AI coding tools” below. Authorship and review history were not independently established by the test commands. |
 
----
+## Retrieval evaluation
 
-## 🏆 Judges' Highlight — Key Innovations
+Run from the repository root with the existing backend environment and local index:
 
-<table>
-  <tr>
-    <td width="50%">
-      <h4>⚡ Gemini 3.6 Flash Multimodal Engine</h4>
-      <p>Processes raw leaf imagery alongside operational contexts in under <b>1.8 seconds</b>. Built with automated backoff retries and instant fallback model routing.</p>
-    </td>
-    <td width="50%">
-      <h4>🛡️ Zero-Hallucination Vector RAG</h4>
-      <p>Integrates <b>ChromaDB</b> vector search to verify AI recommendations against validated agronomic manuals before presenting chemical/treatment steps to farmers.</p>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%">
-      <h4>🌦️ Hyper-Local Spray Telemetry</h4>
-      <p>Uses high-precision browser Geolocation paired with <b>Open-Meteo APIs</b> to provide real-time temperature, rain risk, and optimal spray window advisories.</p>
-    </td>
-    <td width="50%">
-      <h4>📡 Offline-First Rural Resilience</h4>
-      <p>Features <b>IndexedDB</b> scan queueing for low-connectivity environments, auto-synchronizing field telemetry as soon as network connectivity restores.</p>
-    </td>
-  </tr>
-</table>
-
----
-
-## ⚡ Core Intelligence Stack
-
-<br />
-
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <h3 align="center">
-        <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Objects/Microscope.png" width="32" height="32" alt="Microscope" />
-        <br />
-        <code>01. GEMINI 3.6 PATHOGEN SCANNER</code>
-      </h3>
-      <p align="center">
-        <img src="https://img.shields.io/badge/GEMINI_3.6_FLASH-4285F4?style=for-the-badge&logo=google&logoColor=white" alt="Gemini 3.6 Flash" />
-        <img src="https://img.shields.io/badge/MULTIMODAL-007ACC?style=for-the-badge&logoColor=white" alt="Multimodal" />
-      </p>
-      <blockquote align="center">
-        <em>"Snap a leaf scan for instant, multimodal diagnosis backed by sub-2-second inference."</em>
-      </blockquote>
-      <hr />
-      <ul>
-        <li>👁️ <b>Visual Pathogen Engine:</b> Evaluates crop leaf micro-imagery using <code>gemini-3.6-flash</code> to detect blights, rusts, and nutrient deficiencies.</li>
-        <li>✍️ <b>Field Context Overlay:</b> Dynamically blends crop context (e.g., Urban Garden vs. Large Field Ag) to calibrate model confidence.</li>
-        <li>🌐 <b>Bilingual UI & Direct Synthesis:</b> Delivers immediate remediation playbooks natively formatted in both English and Tamil (தமிழ்).</li>
-      </ul>
-    </td>
-    <td width="50%" valign="top">
-      <h3 align="center">
-        <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Travel%20and%20places/Sun%20Behind%20Rain%20Cloud.png" width="32" height="32" alt="Weather" />
-        <br />
-        <code>02. TELEMETRY & SPRAY ADVISORY</code>
-      </h3>
-      <p align="center">
-        <img src="https://img.shields.io/badge/OPEN_METEO-007ACC?style=for-the-badge&logoColor=white" alt="Open Meteo" />
-        <img src="https://img.shields.io/badge/GPS_GEOLOCATION-FF9900?style=for-the-badge&logoColor=white" alt="GPS Geolocation" />
-      </p>
-      <blockquote align="center">
-        <em>"Never spray before a rainstorm. Live climate vectors guide optimal treatment windows."</em>
-      </blockquote>
-      <hr />
-      <ul>
-        <li>📡 <b>GPS Geo-Targeting:</b> Captures client coordinates with automatic fallback routing to local regional defaults.</li>
-        <li>🌡️ <b>Open-Meteo Integration:</b> Fetches live surface temperatures, humidity profiles, and 24-hour precipitation probabilities.</li>
-        <li>🛡️ <b>Spray Window Logic:</b> Evaluates wind speed and rain risk to instruct farmers whether to proceed, hold, or delay foliar treatments.</li>
-      </ul>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h3 align="center">
-        <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Objects/Shield.png" width="32" height="32" alt="Shield" />
-        <br />
-        <code>03. CHROMADB RAG GUARDRAILS</code>
-      </h3>
-      <p align="center">
-        <img src="https://img.shields.io/badge/CHROMADB-FF6600?style=for-the-badge&logoColor=white" alt="ChromaDB" />
-        <img src="https://img.shields.io/badge/HALLUCINATION_GUARD-7C3AED?style=for-the-badge&logoColor=white" alt="Guardrails" />
-      </p>
-      <blockquote align="center">
-        <em>"Grounding AI outputs in verified agricultural manuals to protect crop yields."</em>
-      </blockquote>
-      <hr />
-      <ul>
-        <li>📚 <b>Manual Embeddings:</b> Queries a vector index populated with certified agronomic literature and pesticide regulatory manuals.</li>
-        <li>🎯 <b>RAG Context Injection:</b> Pins Gemini generation parameters to retrieve vector passages, suppressing dangerous dosage hallucinations.</li>
-        <li>🔒 <b>Safety Verification Layer:</b> Ensures treatment methods conform to safety threshold standards prior to user rendering.</li>
-      </ul>
-    </td>
-    <td width="50%" valign="top">
-      <h3 align="center">
-        <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Objects/Zap.png" width="32" height="32" alt="Zap" />
-        <br />
-        <code>04. OFFLINE-FIRST RESILIENCE</code>
-      </h3>
-      <p align="center">
-        <img src="https://img.shields.io/badge/INDEXEDDB-00D26A?style=for-the-badge&logoColor=white" alt="IndexedDB" />
-        <img src="https://img.shields.io/badge/AUTO_SYNC-FF0055?style=for-the-badge&logoColor=white" alt="Auto Sync" />
-      </p>
-      <blockquote align="center">
-        <em>"Seamless operational continuity for remote fields with poor cell connectivity."</em>
-      </blockquote>
-      <hr />
-      <ul>
-        <li>📲 <b>Local Queue Engine:</b> Intercepts network loss and queues diagnostic scans in client-side IndexedDB storage.</li>
-        <li>🔄 <b>Background Re-Sync:</b> Monitors browser online events and automatically flushes queued scans to FastAPI upon reconnection.</li>
-        <li>⚡ <b>Single Root Config:</b> Driven by a unified <code>find_dotenv()</code> structure for seamless multi-environment deployments.</li>
-      </ul>
-    </td>
-  </tr>
-</table>
-
-<br />
-
----
-
-## 🏗 Architecture
-
-Live system flow — Next.js client, FastAPI engine, Gemini 3.6 Flash, ChromaDB vector store, and Open-Meteo telemetry:
-
-```mermaid
-flowchart TB
-  subgraph CLIENT["🖥️ Client Layer (Next.js 15 / React / Tailwind)"]
-    FE["App Router UI<br/>Bilingual (EN/TA)"]
-    IDB[("IndexedDB<br/>Offline Queue")]
-    GEO["Browser Geolocation<br/>(Lat / Long)"]
-  end
-
-  subgraph API["⚙️ FastAPI Backend Layer (Python 3.12)"]
-    MAIN["main.py (find_dotenv)"]
-    AUTH["/api/v1/auth<br/>(Session Teardown)"]
-    SCAN["/api/scan<br/>Diagnostic Pipeline"]
-    IRR["/api/irrigation"]
-    YIELD["/api/v1/yield-estimator"]
-  end
-
-  subgraph EXT["🌐 External Telemetry & AI Engines"]
-    GEM["Google Gemini 3.6 Flash<br/>(Multimodal Vision & Diagnosis)"]
-    RAG[("ChromaDB Vector Store<br/>(Agricultural Manuals)")]
-    METEO["Open-Meteo API<br/>(Live Weather & Spray Window)"]
-  end
-
-  FE -->|"1. Submit Scan + Context"| MAIN
-  GEO -.->|"Coordinates Payload"| FE
-  FE <-->|"Fallback Offline Queue"| IDB
-
-  MAIN --> AUTH
-  MAIN --> SCAN
-  MAIN --> IRR
-  MAIN --> YIELD
-
-  SCAN -->|"2. Query Vector Manuals"| RAG
-  SCAN -->|"3. Fetch Temp & Rain Risk"| METEO
-  SCAN -->|"4. Multimodal Synthesis"| GEM
-  GEM -->|"5. Structured JSON Diagnostic"| SCAN
-  SCAN -->|"6. Render Results & Spray Advisory"| FE
-
-  classDef frontend fill:#1E40AF,stroke:#93C5FD,color:#FFFFFF,stroke-width:2px
-  classDef backend fill:#166534,stroke:#86EFAC,color:#FFFFFF,stroke-width:2px
-  classDef external fill:#0F766E,stroke:#5EEAD4,color:#FFFFFF,stroke-width:2px
-  classDef db fill:#6B21A8,stroke:#D8B4FE,color:#FFFFFF,stroke-width:2px
-
-  class FE,GEO frontend
-  class IDB,RAG db
-  class MAIN,AUTH,SCAN,IRR,YIELD backend
-  class GEM,METEO external
+```powershell
+.\backend\venv\Scripts\python.exe -m pytest tests -q
+.\backend\venv\Scripts\python.exe eval_retrieval.py --dataset eval_golden_questions.json
 ```
+
+For the recorded runs, `PYTHON_DOTENV_DISABLED`, `HF_HUB_OFFLINE`, and `TRANSFORMERS_OFFLINE` were enabled. The evaluation used locally cached resources; it did not benchmark a fresh installation. Tests use the temporary database configured in [tests/conftest.py](tests/conftest.py). The successful full-suite rerun was outside the Windows sandbox because Git Bash could not start inside it.
+
+Retrieval report (trailing spaces omitted):
+
+```text
+==========================================================================================================
+                                 AGROSPHERE OFFLINE RETRIEVAL EVALUATION
+==========================================================================================================
+Queries: 50 (in-corpus: 35, out-of-corpus: 15)
+----------------------------------------------------------------------------------------------------------
+Mode             | Overall (n=35)              | en (n=23)                   | ta (n=12)
+                 |  Hit@1  Hit@3  Hit@5    MRR |  Hit@1  Hit@3  Hit@5    MRR |  Hit@1  Hit@3  Hit@5    MRR
+----------------------------------------------------------------------------------------------------------
+dense            |  0.314  0.371  0.457  0.364 |  0.478  0.522  0.652  0.533 |  0.000  0.083  0.083  0.042
+bm25             |  0.314  0.514  0.543  0.412 |  0.478  0.783  0.783  0.616 |  0.000  0.000  0.083  0.021
+hybrid           |  0.400  0.486  0.543  0.448 |  0.609  0.696  0.783  0.667 |  0.000  0.083  0.083  0.028
+hybrid+rerank    |  0.486  0.514  0.543  0.502 |  0.739  0.783  0.826  0.764 |  0.000  0.000  0.000  0.000
+----------------------------------------------------------------------------------------------------------
+Raw Reranker Score Distribution (top candidate per query, pre-sigmoid):
+Split            |  Count |        Min |     Median |        Max
+----------------------------------------------------------------------------------------------------------
+in-corpus        |     35 |    -9.3416 |     1.3018 |     8.7831
+out-of-corpus    |     15 |   -11.3954 |   -10.2379 |    -3.5949
+hard-negative    |      0 |        N/A |        N/A |        N/A
+==========================================================================================================
+```
+
+Hit metrics describe whether an expected passage appears within the specified rank cutoff; MRR describes its reciprocal rank. The raw reranker scores are not calibrated probabilities. The out-of-corpus score distribution is not an end-to-end refusal or safety evaluation. Expected labels are in [eval_golden_questions.json](eval_golden_questions.json); running the evaluator does not independently validate those labels.
+
+## Running locally
+
+See [DEPLOY.md](DEPLOY.md) for environment-variable names, local Docker commands, index initialization, and readiness behavior. Those are deployment instructions, not evidence that an image was built or deployed. Container memory remains unmeasured.
+
+Runtime dependencies are listed in [backend/requirements.txt](backend/requirements.txt), with training and ML-test extras in [backend/requirements-ml.txt](backend/requirements-ml.txt). The split does not make the runtime Torch-free: sentence-transformers uses Torch transitively. Keep credentials and local data outside version control and container images.
+
+## How I used AI coding tools
+
+The owner designed the architecture, reviewed each diff, and is in the process of reviewing the golden-question labels (not yet complete). AI coding tools assisted with implementation, test scaffolding, debugging, and documentation. Architectural decisions, review, and acceptance remained the owner's responsibility.
+
+This is the owner's account of the workflow, not a conclusion established by automated tests. Tool assistance and passing tests do not substitute for independent agronomic validation or a larger, human-reviewed evaluation.
+
+## What remains unverified
+
+This documentation update did not test the UI in a browser, call the live weather or Gemini services, build a Docker image, measure deployment memory, or confirm a green GitHub Actions run. No CI badge is included. Production readiness, field diagnosis accuracy, and guaranteed response latency remain unestablished.
