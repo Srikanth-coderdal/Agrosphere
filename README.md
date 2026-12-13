@@ -1,5 +1,7 @@
 # AgroSphere
 
+[![Tests](https://github.com/Srikanth-coderdal/Agrosphere/actions/workflows/tests.yml/badge.svg)](https://github.com/Srikanth-coderdal/Agrosphere/actions/workflows/tests.yml)
+
 AgroSphere is an agricultural advisory prototype with a Next.js interface and a FastAPI backend. The scan workflow combines a crop selection, farmer observations, an uploaded image, and retrieved manual passages. Its implementation is in [the scan API](backend/main.py), [the answer pipeline](backend/services/rag_guardrail.py), and [the scan interface](frontend/app/scan/page.tsx).
 
 This repository demonstrates retrieval and answer guardrails. It does not establish field diagnosis accuracy, agronomic certification, production readiness, or a guarantee against hallucinations. Confirm chemical dosage and pre-harvest interval with an agriculture officer before acting on an answer.
