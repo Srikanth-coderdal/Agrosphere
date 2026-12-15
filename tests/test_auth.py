@@ -83,6 +83,39 @@ def _login_user(client: TestClient, email: str, password: str) -> str:
     return resp.json()["access_token"]
 
 
+def test_login_cookie_secure_flag_follows_config(client: TestClient, monkeypatch):
+    from routers.auth import settings
+
+    user = _create_unique_user(client, "cookie_secure")
+    monkeypatch.setattr(settings, "COOKIE_SECURE", True)
+    secure_response = client.post(
+        "/api/v1/auth/login",
+        data={"username": user["email"], "password": user["password"]},
+    )
+    assert secure_response.status_code == 200
+    assert "secure" in secure_response.headers["set-cookie"].lower()
+    assert "httponly" in secure_response.headers["set-cookie"].lower()
+
+    monkeypatch.setattr(settings, "COOKIE_SECURE", False)
+    local_response = client.post(
+        "/api/v1/auth/login",
+        data={"username": user["email"], "password": user["password"]},
+    )
+    assert local_response.status_code == 200
+    assert "secure" not in local_response.headers["set-cookie"].lower()
+
+
+def test_cookie_secure_default_is_local_only(monkeypatch):
+    from config import default_cookie_secure
+
+    monkeypatch.delenv("APP_BASE_URL", raising=False)
+    monkeypatch.setenv("ALLOWED_ORIGINS", "http://localhost:3000")
+    assert default_cookie_secure() is False
+
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://agrosphere.example")
+    assert default_cookie_secure() is True
+
+
 # ── 1. Password Storage (salted bcrypt-sha256) & Wrong Password ─────────────
 def test_bcrypt_per_user_salt_and_wrong_password(client: TestClient):
     user = _create_unique_user(client, "saltcheck")

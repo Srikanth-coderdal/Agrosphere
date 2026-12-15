@@ -8,7 +8,7 @@ email-validator==2.3.0
 SQLAlchemy==2.0.51
 python-dotenv==1.2.2
 httpx==0.28.1
-pillow==12.3.0
+pillow>=13.0.0
 python-jose==3.5.0
 passlib==1.7.4
 bcrypt==4.0.1
@@ -19,7 +19,7 @@ sentence-transformers==6.0.1
 onnxruntime==1.29.0
 numpy==1.26.4
 tokenizers==0.23.1
-pypdf==6.16.2
+pypdf>=6.21.4
 langchain==0.2.17
 langchain-community==0.2.19
 langchain-core==0.2.43

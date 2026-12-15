@@ -5,6 +5,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
 from database import get_db
+from config import settings
 from models.user import User
 from schemas.auth import Token, UserCreate, UserResponse
 from services.auth_service import (
@@ -49,6 +50,7 @@ def login(
         key="access_token",
         value=token,
         httponly=True,
+        secure=settings.COOKIE_SECURE,
         samesite="lax",
         max_age=3600,
     )
@@ -109,5 +111,5 @@ def logout(
     decode_token(raw_token, db=db)
     revoke_token(raw_token, db=db)
 
-    response.delete_cookie("access_token", httponly=True, samesite="lax")
+    response.delete_cookie("access_token", httponly=True, secure=settings.COOKIE_SECURE, samesite="lax")
     return {"message": "Successfully logged out and token revoked"}
