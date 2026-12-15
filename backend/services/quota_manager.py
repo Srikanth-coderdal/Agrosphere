@@ -23,6 +23,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, Optional, Tuple
 
+import httpx
 from fastapi import HTTPException
 from google.genai.errors import ServerError
 from sqlalchemy.orm import Session
@@ -450,7 +451,7 @@ def is_gemini_429_or_503(exc: BaseException) -> bool:
 
 class GeminiCircuitBreaker:
     """Circuit breaker for Layer 1 (Gemini Primary):
-    - Trips (`OPEN`) after 3 consecutive 429 or 503 errors from Gemini.
+    - Trips (`OPEN`) after 3 consecutive transient 429, 503, or timeout errors from Gemini.
     - Once tripped, diverts all traffic directly to Layer 2 / Layer 3 for 60 seconds.
     - After 60 seconds, transitions to `HALF_OPEN` and allows a single probe request.
     - If the probe succeeds, resets to `CLOSED`; if it fails, re-trips to `OPEN` for 60s.
@@ -520,9 +521,12 @@ class GeminiCircuitBreaker:
             self.probe_in_flight = False
 
     def record_failure(self, exc: Optional[BaseException] = None, status_code: Optional[int] = None) -> str:
-        """Record an error from Gemini. Trips the circuit breaker after 3 consecutive 429/503 errors,
-        or immediately re-trips if a HALF_OPEN probe fails."""
-        is_429_503 = status_code in (429, 503) or (exc is not None and is_gemini_429_or_503(exc))
+        """Record transient Gemini failures, or immediately re-trip a failed HALF_OPEN probe."""
+        is_transient = (
+            status_code in (429, 503)
+            or (exc is not None and is_gemini_429_or_503(exc))
+            or isinstance(exc, (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException))
+        )
 
         with _STATE_LOCK:
             if self._state == "HALF_OPEN" or self.probe_in_flight:
@@ -536,24 +540,30 @@ class GeminiCircuitBreaker:
                 )
                 return self._state
 
-            if is_429_503:
+            if is_transient:
                 self.consecutive_failures += 1
                 if self.consecutive_failures >= self.failure_threshold:
                     self._state = "OPEN"
                     self.opened_at = self._clock()
                     self.probe_in_flight = False
                     logger.warning(
-                        "Circuit breaker TRIPPED (OPEN) after %d consecutive 429/503 errors from Gemini. "
+                        "Circuit breaker TRIPPED (OPEN) after %d consecutive transient errors from Gemini. "
                         "Diverting traffic to Stage 4 Extractive RAG for %.1fs.",
                         self.consecutive_failures,
                         self.cooldown_seconds,
                     )
             else:
-                # Non-429/503 error resets consecutive 429/503 streak unless already open
+                # Non-transient errors reset the streak unless already open.
                 if self._state == "CLOSED":
                     self.consecutive_failures = 0
 
             return self._state
+
+    def release_probe(self) -> None:
+        """Release a HALF_OPEN probe reservation without changing breaker state."""
+        with _STATE_LOCK:
+            if self.probe_in_flight:
+                self.probe_in_flight = False
 
     def seconds_until_probe(self) -> float:
         with _STATE_LOCK:

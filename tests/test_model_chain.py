@@ -12,7 +12,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from services import rag_guardrail
-from services.quota_manager import get_circuit_breaker
+from services.quota_manager import GeminiCircuitBreaker, get_circuit_breaker
 from config import DEFAULT_GEMINI_MODEL_CHAIN, gemini_generation_config
 
 
@@ -46,6 +46,89 @@ def _configure_chain(monkeypatch, *models):
 
 def _chunks():
     return [("doc_1", "Tomato early blight. Remove infected leaves.", 0.9)]
+
+
+def test_three_consecutive_timeouts_open_breaker():
+    clock = [0.0]
+    breaker = GeminiCircuitBreaker(clock=lambda: clock[0])
+    for _ in range(3):
+        breaker.record_failure(asyncio.TimeoutError())
+    assert breaker.state == "OPEN"
+
+
+def test_mixed_503_timeout_503_opens_breaker():
+    clock = [0.0]
+    breaker = GeminiCircuitBreaker(clock=lambda: clock[0])
+    breaker.record_failure(status_code=503)
+    breaker.record_failure(TimeoutError())
+    breaker.record_failure(status_code=503)
+    assert breaker.state == "OPEN"
+
+
+def test_value_error_while_closed_resets_failure_streak():
+    breaker = GeminiCircuitBreaker(clock=lambda: 0.0)
+    breaker.record_failure(status_code=503)
+    breaker.record_failure(ValueError("invalid response"))
+    assert breaker.consecutive_failures == 0
+    assert breaker.state == "CLOSED"
+
+
+def test_released_half_open_probe_can_be_reacquired():
+    clock = [0.0]
+    breaker = GeminiCircuitBreaker(clock=lambda: clock[0])
+    for _ in range(breaker.failure_threshold):
+        breaker.record_failure(status_code=503)
+    clock[0] = breaker.cooldown_seconds
+    assert breaker.allow_request() == (True, True)
+    breaker.release_probe()
+    assert breaker.allow_request() == (True, True)
+
+
+def test_reset_clears_open_timestamp_and_probe_flag():
+    breaker = GeminiCircuitBreaker(clock=lambda: 0.0)
+    for _ in range(breaker.failure_threshold):
+        breaker.record_failure(status_code=503)
+    breaker.probe_in_flight = True
+    breaker.reset()
+    assert breaker.opened_at is None
+    assert breaker.probe_in_flight is False
+
+
+def _set_half_open_probe(monkeypatch, model_name):
+    _configure_chain(monkeypatch, model_name)
+    breaker = get_circuit_breaker(model_name)
+    breaker._state = "OPEN"
+    breaker.opened_at = 0.0
+    breaker._clock = lambda: breaker.cooldown_seconds
+    return breaker
+
+
+def test_half_open_probe_grounding_audit_failure_releases_probe(monkeypatch):
+    model_name = "audit-probe-model"
+    breaker = _set_half_open_probe(monkeypatch, model_name)
+
+    async def mocked_generate_content(*, model, **kwargs):
+        return SimpleNamespace(text=_raw_answer(pathogen="Tomato Early Blight", verified_treatment="Remove leaves."))
+
+    monkeypatch.setattr(rag_guardrail._client.aio.models, "generate_content", mocked_generate_content)
+    with pytest.raises(ValueError, match="Grounding audit failed"):
+        asyncio.run(rag_guardrail.call_gemini_primary(b"", "", "prompt", _chunks(), ["doc_1"]))
+
+    assert breaker.probe_in_flight is False
+
+
+def test_half_open_probe_cancellation_releases_probe(monkeypatch):
+    model_name = "cancel-probe-model"
+    breaker = _set_half_open_probe(monkeypatch, model_name)
+
+    async def mocked_generate_content(*, model, **kwargs):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(rag_guardrail._client.aio.models, "generate_content", mocked_generate_content)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(rag_guardrail.call_gemini_primary(b"", "", "prompt", _chunks(), ["doc_1"]))
+
+    assert breaker.probe_in_flight is False
 
 
 def test_legacy_single_model_setting_is_used_when_chain_is_unset(monkeypatch):
