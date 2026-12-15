@@ -42,3 +42,7 @@ backend/data/consented_uploads/
 
 backend/data/pdfs/*.pdf
 !backend/data/pdfs/TNAU Major Diseases of Horticultural Crops Book.pdf
+
+# Local vector & BM25 indexes (rebuilt via ingestion)
+backend/.chroma/
+backend/data/bm25_index.pkl
