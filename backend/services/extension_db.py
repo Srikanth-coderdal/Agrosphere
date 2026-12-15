@@ -4,6 +4,7 @@ import os
 import logging
 import pickle
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional, List, Tuple
 import chromadb
 from langchain_community.document_loaders import PyPDFLoader
@@ -30,6 +31,43 @@ _bm25_corpus: List[str] = []
 # stay fast when no query has been made yet (model load takes a couple seconds).
 _reranker = None
 RERANK_MODEL_NAME = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+
+TAMIL_SCRIPT = re.compile(r"[\u0B80-\u0BFF]")
+TAMIL_AGRICULTURAL_TERMS = {
+    "தக்காளி": "tomato", "மிளகாய்": "chilli", "நெல்": "rice",
+    "கத்தரிக்காய்": "brinjal", "வெங்காயம்": "onion", "மாம்பழம்": "mango",
+    "வாழை": "banana", "நோய்": "disease", "இலை": "leaf",
+    "புள்ளி": "spot", "கருகல்": "blight", "பூச்சி": "insect",
+    "மருந்து": "pesticide", "அளவு": "dosage", "தெளிப்பு": "spray",
+}
+
+
+class ScoredChunk(tuple):
+    """Backward compatible scored tuple carrying stable citation provenance."""
+
+    def __new__(cls, doc_id, text, score, *, chunk_id="", source_pdf="", page=None):
+        obj = super().__new__(cls, (doc_id, text, score))
+        obj.doc_id = doc_id
+        obj.chunk_id = chunk_id
+        obj.source_pdf = source_pdf
+        obj.page = page
+        return obj
+
+
+def normalize_query(query: str) -> dict:
+    """Translate known Tamil farm terms locally; preserve unmatched tokens offline."""
+    original = (query or "").strip()
+    language = "ta" if TAMIL_SCRIPT.search(original) else "en"
+    normalized = original
+    if language == "ta":
+        for tamil, english in TAMIL_AGRICULTURAL_TERMS.items():
+            normalized = normalized.replace(tamil, f" {english} ")
+        normalized = TAMIL_SCRIPT.sub(" ", normalized)
+        normalized = re.sub(r"\s+", " ", normalized).strip()
+        if not normalized:
+            normalized = original
+    return {"original_query": original, "response_language": language,
+            "normalized_query": normalized}
 
 
 def _sigmoid(x: float) -> float:
@@ -118,7 +156,7 @@ def _reciprocal_rank_fusion(rankings: List[List[str]], k: int = 60) -> List[str]
     return sorted(scores.keys(), key=lambda d: scores[d], reverse=True)
 
 
-def hybrid_retrieval(query_text: str, pool_size: int = 15, rerank_pool: int = 10) -> List[str]:
+def hybrid_retrieval(query_text: str, pool_size: int = 20, rerank_pool: int = 20) -> List[str]:
     """Combine dense (ChromaDB) and sparse (BM25) retrieval via RRF.
     pool_size controls how many candidates each method contributes before fusion.
     Returns the top `rerank_pool` fused ids — a candidate pool for the cross-encoder
@@ -128,16 +166,24 @@ def hybrid_retrieval(query_text: str, pool_size: int = 15, rerank_pool: int = 10
     if collection.count() == 0:
         return []
 
-    dense_results = collection.query(query_texts=[query_text], n_results=pool_size)
-    dense_ids = dense_results["ids"][0] if dense_results.get("ids") else []
-
     bm25_index, bm25_ids = _get_bm25_index()
-    sparse_ids: List[str] = []
-    if bm25_index is not None:
-        tokenized_query = _tokenize(query_text)
-        scores = bm25_index.get_scores(tokenized_query)
+
+    def dense_search():
+        result = collection.query(query_texts=[query_text], n_results=pool_size)
+        return result["ids"][0] if result.get("ids") else []
+
+    def sparse_search():
+        if bm25_index is None:
+            return []
+        scores = bm25_index.get_scores(_tokenize(query_text))
         ranked = sorted(zip(bm25_ids, scores), key=lambda x: x[1], reverse=True)[:pool_size]
-        sparse_ids = [doc_id for doc_id, _ in ranked]
+        return [doc_id for doc_id, _ in ranked]
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        dense_future = executor.submit(dense_search)
+        sparse_future = executor.submit(sparse_search)
+        dense_ids = dense_future.result()
+        sparse_ids = sparse_future.result()
 
     return _reciprocal_rank_fusion([dense_ids, sparse_ids])[:rerank_pool]
 
@@ -205,7 +251,7 @@ async def query_extension_context(crop_type: str, farmer_comment: Optional[str] 
 
 
 async def query_extension_context_scored(
-    crop_type: str, farmer_comment: Optional[str] = None, n_results: int = 3, rerank_pool: int = 10
+    crop_type: str, farmer_comment: Optional[str] = None, n_results: int = 5, rerank_pool: int = 20
 ) -> List[Tuple[str, str, float]]:
     """Same retrieval as query_extension_context, but also returns cross-encoder
     scores per chunk. Callers that need confidence-based refusal logic (Pillar B)
@@ -214,9 +260,10 @@ async def query_extension_context_scored(
     if collection.count() == 0:
         return []
 
-    query_text = crop_type if not farmer_comment else f"{crop_type} {farmer_comment}"
+    original_query = crop_type if not farmer_comment else f"{crop_type} {farmer_comment}"
+    query_text = normalize_query(original_query)["normalized_query"]
 
-    fused_ids = hybrid_retrieval(query_text, pool_size=15, rerank_pool=rerank_pool)
+    fused_ids = hybrid_retrieval(query_text, pool_size=20, rerank_pool=rerank_pool)
     if not fused_ids:
         return []
 
@@ -225,4 +272,10 @@ async def query_extension_context_scored(
     ordered_ids = [i for i in fused_ids if i in id_to_doc]
     ordered_docs = [id_to_doc[i] for i in ordered_ids]
 
-    return await rerank_chunks(query_text, ordered_ids, ordered_docs, final_k=n_results)
+    ranked = await rerank_chunks(query_text, ordered_ids, ordered_docs, final_k=n_results)
+    metadata_by_id = dict(zip(fetched["ids"], fetched.get("metadatas") or []))
+    return [ScoredChunk(doc_id, text, score, chunk_id=f"chunk_{rank}",
+                        source_pdf=os.path.basename(str((metadata_by_id.get(doc_id) or {}).get("source", ""))),
+                        page=((metadata_by_id.get(doc_id) or {}).get("page", -1) + 1)
+                        if isinstance((metadata_by_id.get(doc_id) or {}).get("page"), int) else None)
+            for rank, (doc_id, text, score) in enumerate(ranked, 1)]

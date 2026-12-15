@@ -39,3 +39,6 @@ backend/data/consented_uploads/
 
 # Word lock files
 ~$*
+
+backend/data/pdfs/*.pdf
+!backend/data/pdfs/TNAU Major Diseases of Horticultural Crops Book.pdf
