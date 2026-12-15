@@ -17,7 +17,7 @@ from google import genai
 from google.genai import types
 from google.genai.errors import ServerError
 
-from config import get_gemini_model_chain, settings
+from config import gemini_generation_config, get_gemini_model_chain, settings
 from schemas.diagnostic import (
     DiagnosticTransparency,
     SafeDosage,
@@ -60,16 +60,21 @@ FALLBACK_TOTAL_DEADLINE_SECONDS: float = float(getattr(settings, "FALLBACK_TOTAL
 MAX_CACHE_ENTRIES = 256
 SEMANTIC_SIMILARITY_THRESHOLD = 0.55
 
-_client = genai.Client(api_key=settings.GEMINI_API_KEY or "unconfigured-key")
+_client = genai.Client(
+    api_key=settings.GEMINI_API_KEY or "unconfigured-key",
+    http_options=types.HttpOptions(api_version="v1beta"),
+)
 
 
 def _configured_gemini_model_chain() -> List[str]:
-    """Keep fast models ahead of a configured high-demand 3.6 override."""
-    models = get_gemini_model_chain()
-    if models and models[0] == "gemini-3.6-flash" and os.getenv("GEMINI_MODEL_CHAIN") is None:
-        priority = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
-        return list(dict.fromkeys(priority + models))
-    return models
+    """Resolve the configured Gemini priority chain."""
+    return get_gemini_model_chain()
+
+
+def _generate_content_config(model_name: str, temperature: float) -> types.GenerateContentConfig:
+    config = gemini_generation_config(model_name, temperature)
+    config["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(disable=True)
+    return types.GenerateContentConfig(**config)
 
 _BASE_PROMPT = """You are Agrosphere's Expert Agricultural Vision AI.IMPORTANT: For pre_harvest_interval_days, only output a value if the Extension Context explicitly states it. If it is not mentioned, output null. Do not estimate, infer, or use general knowledge for this field — an incorrect pre-harvest interval can cause real crop or food-safety harm.
 Analyze the image and return a JSON object.
@@ -650,11 +655,7 @@ async def extract_visual_observations(image_bytes: bytes, mime_type: str) -> Tup
                 _client.aio.models.generate_content(
                     model=model_name,
                     contents=[types.Part.from_bytes(data=image_bytes, mime_type=mime_type), prompt],
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        temperature=0.0,
-                        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-                    ),
+                    config=_generate_content_config(model_name, 0.0),
                 ),
                 timeout=min(PER_MODEL_ATTEMPT_TIMEOUT_SECONDS, GEMINI_TIMEOUT_SECONDS),
             )
@@ -1075,11 +1076,7 @@ async def call_gemini_primary(
                         model=model_name,
                         contents=([types.Part.from_bytes(data=image_bytes, mime_type=mime_type)]
                                   if image_bytes else []) + [prompt],
-                        config=types.GenerateContentConfig(
-                            response_mime_type="application/json",
-                            temperature=0.2,
-                            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-                        ),
+                        config=_generate_content_config(model_name, 0.2),
                     ),
                     timeout=attempt_timeout,
                 )

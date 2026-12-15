@@ -13,7 +13,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 from services import rag_guardrail
 from services.quota_manager import get_circuit_breaker
-from config import DEFAULT_GEMINI_MODEL_CHAIN
+from config import DEFAULT_GEMINI_MODEL_CHAIN, gemini_generation_config
 
 
 @pytest.fixture(autouse=True)
@@ -61,10 +61,16 @@ def test_default_model_chain_is_used_when_no_model_env_override(monkeypatch):
     monkeypatch.setattr(rag_guardrail.settings, "GEMINI_MODEL_CHAIN", DEFAULT_GEMINI_MODEL_CHAIN)
 
     assert rag_guardrail._configured_gemini_model_chain() == [
+        "gemini-4-hydrogen",
         "gemini-3.8-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
     ]
+
+
+@pytest.mark.parametrize("model", ["gemini-4-hydrogen", "gemini-3.6-flash", "gemini-3.8-flash"])
+def test_newer_model_generation_config_omits_temperature(model):
+    assert "temperature" not in gemini_generation_config(model, 0.2)
 
 
 def test_explicit_gemini_38_model_chain_is_preserved(monkeypatch):
@@ -94,12 +100,15 @@ def test_default_chain_falls_back_in_configured_order(monkeypatch):
         rag_guardrail.call_gemini_primary(b"x", "image/jpeg", "prompt", _chunks(), ["doc_1"])
     )
 
-    assert calls == ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    assert calls == ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
     assert result.transparency.model_used == "gemini-3.1-flash-lite"
     assert len(configs) == len(calls)
-    for config in configs:
+    for model_name, config in zip(calls, configs):
         assert config.response_mime_type == "application/json"
-        assert config.temperature == 0.2
+        if model_name in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"):
+            assert config.temperature == 0.2
+        else:
+            assert config.temperature is None
         assert config.thinking_config is None
         assert "thinking_config" not in config.model_fields_set
 

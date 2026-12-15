@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from dotenv import load_dotenv, find_dotenv
 from pydantic import BaseModel
 
-DEFAULT_GEMINI_MODEL_CHAIN = "gemini-3.8-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite"
+DEFAULT_GEMINI_MODEL_CHAIN = "gemini-4-hydrogen,gemini-3.8-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite"
 
 # Load backend/.env strictly first, then fall back to find_dotenv() if needed
 _BACKEND_ENV_PATH = Path(__file__).resolve().parent / ".env"
@@ -40,7 +40,7 @@ class Settings(BaseModel):
         os.getenv("ALLOWED_ORIGINS", "http://localhost:3000")
     )
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
-    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
     GEMINI_MODEL_CHAIN: str = os.getenv("GEMINI_MODEL_CHAIN", DEFAULT_GEMINI_MODEL_CHAIN)
     GEMINI_TIMEOUT_SECONDS: float = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "9.0"))
     GEMINI_MAX_RETRIES: int = int(os.getenv("GEMINI_MAX_RETRIES", "2"))
@@ -74,10 +74,10 @@ def get_gemini_model_chain() -> list[str]:
 
 
 def gemini_generation_config(model_name: str, temperature: float) -> dict[str, object]:
-    """Build JSON output config, leaving Gemini 3.6+ sampling at provider defaults."""
+    """Build JSON output config, leaving Gemini 3.6+ and 4 sampling at provider defaults."""
     config: dict[str, object] = {"response_mime_type": "application/json"}
     version = re.match(r"^gemini-(\d+)\.(\d+)(?:-|$)", model_name)
-    uses_provider_sampling_defaults = bool(
+    uses_provider_sampling_defaults = model_name.startswith("gemini-4-") or bool(
         version and (int(version.group(1)) > 3 or (int(version.group(1)) == 3 and int(version.group(2)) >= 6))
     )
     if not uses_provider_sampling_defaults:

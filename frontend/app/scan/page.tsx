@@ -601,12 +601,14 @@ export default function ScanPage() {
                         {badge.icon} {badge.label}
                       </span>
                     </div>
-                    <span
-                      className="rounded-xl px-3 py-1.5 text-sm font-bold"
-                      style={{ background: badge.color, color: "#fff" }}
-                    >
-                      {scanResult.confidence_score}% confident
-                    </span>
+                    {!scanResult.is_refusal && (
+                      <span
+                        className="rounded-xl px-3 py-1.5 text-sm font-bold"
+                        style={{ background: badge.color, color: "#fff" }}
+                      >
+                        {scanResult.confidence_score}% confident
+                      </span>
+                    )}
                   </div>
                 )}
 
@@ -630,7 +632,7 @@ export default function ScanPage() {
                     </p>
                   )}
                   {/* Confidence bar (hidden for degraded extractive_rag) */}
-                  {!isDegradedDiagnosis && (
+                  {!isDegradedDiagnosis && !scanResult.is_refusal && (
                     <div className="mt-1 flex items-center gap-3">
                       <div className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-slate-200">
                         <div
