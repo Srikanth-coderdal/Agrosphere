@@ -14,7 +14,7 @@ PDF_DIR = REPO_ROOT / "backend" / "data" / "pdfs"
 def test_fungicide_manifest_order_hashes_and_existing_entries_are_preserved():
     manifest = load_manifest(MANIFEST_PATH)
 
-    assert [entry["id_start"] for entry in manifest] == [0, 182, 2000, 3000, 3500]
+    assert [entry["id_start"] for entry in manifest] == [0, 182, 2000, 5000, 6000]
     assert [entry["file"] for entry in manifest[:3]] == [
         "TNAU Major Diseases of Horticultural Crops Book.pdf",
         "MUP (insecticide)  30.09.2026.pdf",
@@ -46,7 +46,7 @@ def test_fungicide_sources_receive_disjoint_manifest_id_ranges():
     ]
 
     ids, _ = assign_chunk_ids(source_chunks, manifest)
-    assert ids == ["doc_3000", "doc_3001", "doc_3500", "doc_3501"]
+    assert ids == ["doc_5000", "doc_5001", "doc_6000", "doc_6001"]
     assert set(ids).isdisjoint({f"doc_{index}" for index in range(182)})
 
 
