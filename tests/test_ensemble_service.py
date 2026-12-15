@@ -34,7 +34,7 @@ from services.ensemble_service import (
     resolve_ensemble_decision,
     run_ensemble_diagnostic,
 )
-from schemas.diagnostic import SafeDosage, VerifiedDiagnosticResponse
+from schemas.diagnostic import SafeDosage, VerifiedDiagnosticResponse, SourceCitation
 
 
 def _make_sample_llm_response(
@@ -64,7 +64,7 @@ def _make_sample_llm_response(
         served_by=served_by,  # type: ignore[arg-type]
         degraded=degraded,
         is_refusal=is_refusal,
-        citations=["doc_10"],
+        citations=[SourceCitation(chunk_id="doc_10", doc_id="doc_10", snippet="Spray Mancozeb 2 g/lit twice at 15-day intervals.", score=0.9)],
     )
 
 
@@ -269,7 +269,7 @@ async def test_local_onnx_classifier_and_async_coordinator(tmp_path: Path):
     assert pred.is_ood is True
     assert pred.abstained is True
 
-    # Verify async coordinator short-circuits on low-confidence/OOD without calling guardrail_fn
+    # The retrieval gate runs first by design, even for low-confidence/OOD local results.
     called_guardrail = False
 
     async def _fail_if_called(**kwargs):
@@ -287,7 +287,7 @@ async def test_local_onnx_classifier_and_async_coordinator(tmp_path: Path):
     assert ens_res.decision_outcome == "LOW_CONFIDENCE_ABSTAIN"
     assert ens_res.chemical_dosages_withheld is True
     assert ens_res.response.safe_dosages == []
-    assert called_guardrail is False
+    assert called_guardrail is True
 
 
 @pytest.mark.anyio

@@ -36,7 +36,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from main import app
 from ml.export_dummy_onnx import export_dummy_onnx
-from schemas.diagnostic import SafeDosage, VerifiedDiagnosticResponse
+from schemas.diagnostic import SafeDosage, VerifiedDiagnosticResponse, SourceCitation
 from services.ensemble_service import (
     HIGH_CONFIDENCE_THRESHOLD,
     LOW_CONFIDENCE_OOD_THRESHOLD,
@@ -80,7 +80,7 @@ def _build_llm_response(
         served_by=served_by,  # type: ignore[arg-type]
         degraded=degraded,
         is_refusal=is_refusal,
-        citations=["doc_10"],
+        citations=[SourceCitation(chunk_id="doc_10", doc_id="doc_10", snippet="Spray Mancozeb 2 g/lit twice at 15-day intervals.", score=0.9)],
     )
 
 
@@ -246,7 +246,7 @@ def test_branch_3_low_confidence_or_ood_abstention():
 
 
 @pytest.mark.anyio
-async def test_branch_4_llm_failure_failover_to_local_and_layer3_extractive_rag(monkeypatch):
+async def test_branch_4_guardrail_extracts_and_preserves_disease(monkeypatch):
     """
     Branch 4: Local Classifier Available + Primary LLM Unavailable / Timeout / Degraded
     -> Fall back to local label + extractive RAG template (Layer 3).
@@ -283,20 +283,20 @@ async def test_branch_4_llm_failure_failover_to_local_and_layer3_extractive_rag(
     assert "Disease Name:" in result.response.verified_treatment
     assert "Treatment & Dosage:" in result.response.verified_treatment
 
-    # End-to-end async check via run_ensemble_diagnostic when guardrail_fn raises TimeoutError
+    # End-to-end coordinator preserves an extractive answer returned by the guardrail.
     class _StubHighConfClassifier(LocalONNXClassifier):
         def predict(self, image_bytes: bytes, temperature: float = 1.0) -> LocalClassifierPrediction:
             return local_pred
 
-    async def _failing_guardrail(**kwargs):
-        raise TimeoutError("Gemini primary timed out")
+    from services.rag_guardrail import build_extractive_rag_answer
 
-    async def _mock_query_scored(crop_type: str, query_text: str):
-        return scored_chunks
+    extractive_response = build_extractive_rag_answer(
+        crop_type="Tomato", farmer_comment="early blight", scored_chunks=scored_chunks
+    )
+    extractive_response.fallback_used = True
 
-    import services.ensemble_service as ens_mod
-
-    monkeypatch.setattr(ens_mod, "query_extension_context_scored", _mock_query_scored)
+    async def _extractive_guardrail(**kwargs):
+        return extractive_response
 
     buf = io.BytesIO()
     Image.new("RGB", (224, 224), color=(50, 150, 50)).save(buf, format="JPEG")
@@ -306,9 +306,38 @@ async def test_branch_4_llm_failure_failover_to_local_and_layer3_extractive_rag(
         mime_type="image/jpeg",
         crop_type="Tomato",
         classifier=_StubHighConfClassifier(),
-        guardrail_fn=_failing_guardrail,
+        guardrail_fn=_extractive_guardrail,
     )
     assert async_res.decision_outcome == "LLM_UNAVAILABLE_FALLBACK"
     assert async_res.response.served_by == "extractive_rag"
+    assert async_res.response.fallback_used is True
     assert async_res.response.degraded is True
-    assert "Early Blight" in async_res.response.pathogen
+    assert "early blight" in async_res.response.pathogen.lower()
+
+
+@pytest.mark.anyio
+async def test_guardrail_timeout_returns_refusal_without_local_label():
+    local_pred = LocalClassifierPrediction(
+        label="Tomato___Early_blight", crop="Tomato", disease="Early Blight",
+        confidence=0.91, energy_score=-8.0, is_ood=False, abstained=False,
+    )
+
+    class StubClassifier:
+        def predict(self, image_bytes):
+            return local_pred
+
+    async def timeout_guardrail(**kwargs):
+        raise TimeoutError("retrieval gate timeout")
+
+    from services.ensemble_service import run_ensemble_diagnostic
+
+    result = await run_ensemble_diagnostic(
+        image_bytes=b"image", mime_type="image/jpeg", crop_type="Tomato",
+        classifier=StubClassifier(), guardrail_fn=timeout_guardrail,
+    )
+    assert result.response.served_by == "refusal"
+    assert result.response.is_refusal is True
+    assert result.chemical_dosages_withheld is True
+    assert result.response.safe_dosages == []
+    assert result.local_prediction == local_pred
+    assert result.response.pathogen != local_pred.disease
