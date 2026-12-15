@@ -68,7 +68,7 @@ def test_extractive_answer_cleans_headers_and_preserves_dosage():
     assert "7 days" in response.verified_treatment
 
     # 4. Prove Disease Name, Treatment & Dosage, Pre-Harvest Interval (PHI) and Source Citation are on separate lines
-    assert len(lines) == 4
+    assert len(lines) >= 4  # The source excerpt follows the four summary lines.
     assert lines[0].startswith("Disease Name:")
     assert lines[1].startswith("Treatment & Dosage:")
     assert lines[2].startswith("Pre-Harvest Interval (PHI):")

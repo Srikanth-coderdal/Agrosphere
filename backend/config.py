@@ -2,10 +2,11 @@ import os
 import re
 import secrets
 from pathlib import Path
+from urllib.parse import urlsplit
 from dotenv import load_dotenv, find_dotenv
 from pydantic import BaseModel
 
-DEFAULT_GEMINI_MODEL_CHAIN = "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.6-flash"
+DEFAULT_GEMINI_MODEL_CHAIN = "gemini-3.8-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite"
 
 # Load backend/.env strictly first, then fall back to find_dotenv() if needed
 _BACKEND_ENV_PATH = Path(__file__).resolve().parent / ".env"
@@ -20,6 +21,18 @@ def parse_allowed_origins(value: str) -> list[str]:
     if any("*" in origin for origin in origins):
         raise ValueError("ALLOWED_ORIGINS must contain explicit origins, never wildcards")
     return origins
+
+
+def default_cookie_secure() -> bool:
+    app_base_url = os.getenv("APP_BASE_URL")
+    origins = [app_base_url] if app_base_url else parse_allowed_origins(
+        os.getenv("ALLOWED_ORIGINS", "http://localhost:3000")
+    )
+    return not all(
+        urlsplit(origin).scheme == "http"
+        and urlsplit(origin).hostname in {"localhost", "127.0.0.1", "::1"}
+        for origin in origins
+    )
 
 
 class Settings(BaseModel):
@@ -38,11 +51,7 @@ class Settings(BaseModel):
     MAX_CONCURRENT_HEAVY_REQUESTS: int = int(os.getenv("MAX_CONCURRENT_HEAVY_REQUESTS", "3"))
     CIRCUIT_BREAKER_FAILURE_THRESHOLD: int = int(os.getenv("CIRCUIT_BREAKER_FAILURE_THRESHOLD", "3"))
     CIRCUIT_BREAKER_COOLDOWN_SECONDS: float = float(os.getenv("CIRCUIT_BREAKER_COOLDOWN_SECONDS", "60.0"))
-    OLLAMA_BASE_URL: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-    OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "qwen2.5-coder:1.5b")
-    OLLAMA_NUM_CTX: int = int(os.getenv("OLLAMA_NUM_CTX", "2048"))
-    OLLAMA_TIMEOUT_SECONDS: float = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "5.0"))
-    OLLAMA_ENABLED: bool = os.getenv("OLLAMA_ENABLED", "false").lower() in ("true", "1", "yes")
+    COOKIE_SECURE: bool = os.getenv("COOKIE_SECURE", str(default_cookie_secure())).lower() in ("true", "1", "yes")
     FALLBACK_TOTAL_DEADLINE_SECONDS: float = float(os.getenv("FALLBACK_TOTAL_DEADLINE_SECONDS", "15.0"))
     JWT_SECRET_KEY: str = os.getenv("JWT_SECRET_KEY") or secrets.token_hex(32)
 

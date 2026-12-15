@@ -541,7 +541,7 @@ def resolve_ensemble_decision(
         llm_response is None
         or llm_response.is_refusal
         or llm_response.degraded
-        or llm_response.served_by in {"extractive_rag", "refusal", "secondary_local"}
+        or llm_response.served_by in {"extractive_rag", "refusal"}
     )
     if llm_unavailable:
         effective_crop = crop_type or local_pred.crop or "Crop"
@@ -778,31 +778,15 @@ async def run_ensemble_diagnostic(
     guardrail_fn: Callable[..., Any] = apply_guardrail,
 ) -> EnsembleEvaluationResult:
     """
-    Execute the end-to-end Phase 3.2 Ensemble Decision Engine:
-    1. Run local ONNX classifier + OOD abstention gate on `image_bytes`.
-    2. If local classifier abstains (< 0.60 or OOD), immediately return the safe abstention
-       response requesting a clearer photo and withholding chemical dosages (saving Gemini quota!).
-    3. Otherwise, invoke the RAG Guardrail / Gemini pipeline (and retrieve scored chunks for
-       Layer 3 fallback if needed) and combine both outputs via `resolve_ensemble_decision`.
+    Run the retrieval/refusal guardrail first for every request, then evaluate the local
+    classifier. If the guardrail raises, return an honest refusal and never use the local
+    label as the pathogen. Low-confidence or OOD local predictions withhold dosages after
+    the guardrail call; other verified Gemini responses are combined by the decision resolver.
+
+    Known cost: Gemini may be called before local abstention is known. Revisit this ordering
+    when a trained classifier is available.
     """
-    active_classifier = classifier or get_local_classifier()
-    local_pred = active_classifier.predict(image_bytes)
-
-    # Short-circuit on OOD / low local confidence (< 0.60) if the ONNX model is loaded & active
-    if local_pred.model_available and (
-        local_pred.is_ood or local_pred.abstained or local_pred.confidence < LOW_CONFIDENCE_OOD_THRESHOLD
-    ):
-        return resolve_ensemble_decision(
-            local_pred=local_pred,
-            llm_response=None,
-            crop_type=crop_type,
-            farmer_comment=farmer_comment,
-            scored_chunks=None,
-            weather_summary=weather_summary,
-            language=language,
-        )
-
-    # Call primary RAG guardrail pipeline (Gemini -> Ollama -> Layer 3 -> Layer 4)
+    # Every diagnostic request reaches the retrieval and refusal gate first.
     llm_response: Optional[VerifiedDiagnosticResponse] = None
     try:
         llm_response = await guardrail_fn(
@@ -820,29 +804,37 @@ async def run_ensemble_diagnostic(
         logger.warning("Primary guardrail call failed in ensemble coordinator: %s", exc)
         llm_response = None
 
-    # If LLM failed or degraded, ensure we have scored_chunks for Layer 3 extractive fallback
-    scored_chunks: Optional[List[Tuple[str, str, float]]] = None
-    if (
-        llm_response is None
-        or llm_response.is_refusal
-        or llm_response.degraded
-        or llm_response.served_by in {"extractive_rag", "refusal", "secondary_local"}
-    ):
-        try:
-            search_query = f"{crop_type or local_pred.crop} {local_pred.disease} {farmer_comment or ''}".strip()
-            scored_chunks = await query_extension_context_scored(
-                crop_type=crop_type or local_pred.crop,
-                query_text=search_query,
-            )
-        except Exception as exc:
-            logger.warning("Extension DB lookup for ensemble fallback failed: %s", exc)
+    active_classifier = classifier or get_local_classifier()
+    local_pred = active_classifier.predict(image_bytes)
 
+    # Preserve the gate and extractive decisions; a local label cannot override them.
+    if llm_response is not None and (llm_response.is_refusal or llm_response.fallback_used):
+        return EnsembleEvaluationResult(
+            response=llm_response,
+            decision_outcome="LLM_UNAVAILABLE_FALLBACK",
+            local_prediction=local_pred,
+            llm_pathogen=None,
+            models_agreed=None,
+            chemical_dosages_withheld=not bool(llm_response.safe_dosages),
+            rationale="Retrieval-gated RAG response preserved.",
+        )
+
+    # If the guardrail itself fails, never create an answer from the local label.
+    if llm_response is None:
+        refusal = build_honest_refusal(crop_type, language=language)
+        return EnsembleEvaluationResult(
+            response=refusal, decision_outcome="LLM_UNAVAILABLE_FALLBACK",
+            local_prediction=local_pred, llm_pathogen=None, models_agreed=None,
+            chemical_dosages_withheld=True, rationale="Retrieval gate unavailable.",
+        )
+
+    # The guarded synthesis can be compared with a trained local classifier.
     return resolve_ensemble_decision(
         local_pred=local_pred,
         llm_response=llm_response,
         crop_type=crop_type,
         farmer_comment=farmer_comment,
-        scored_chunks=scored_chunks,
+        scored_chunks=None,
         weather_summary=weather_summary,
         language=language,
     )

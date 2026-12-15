@@ -4,7 +4,7 @@ Phase 2 Task 5: Failure Injection Tests (tests/test_resilience.py).
 Automated resilience & failure-injection tests demonstrating:
 1. Network Kill / 503 Injection:
    - Mock a Gemini 503 error (and network kill); assert the system falls back to
-     Layer 2 (`secondary_local`) or Layer 3 (`extractive_rag`) within 3 seconds
+     Layer 3 (`extractive_rag`) within 3 seconds
      with `degraded=True`.
 2. Circuit Breaker Trigger:
    - Send 3 failing requests; assert subsequent requests skip Gemini entirely
@@ -99,86 +99,8 @@ class Gemini503OutageError(Exception):
 # 1. Network Kill / 503 Injection (Fallback to Layer 2 / Layer 3 within 3s, degraded=True)
 # ══════════════════════════════════════════════════════════════════════════════
 
-def test_network_kill_503_injection_fallback_to_layer2_within_3s(monkeypatch):
-    """Mock a Gemini 503 error with local Ollama available; assert fallback to Layer 2
-    (`secondary_local`) completes within 3 seconds with `degraded=True`."""
-
-    async def mock_retrieval(*args, **kwargs):
-        return SAMPLE_CHUNKS
-
-    async def mock_gemini_503(*args, **kwargs):
-        raise Gemini503OutageError("503 Service Unavailable")
-
-    class MockOllamaClient:
-        def __init__(self, timeout=None, **kwargs):
-            self.timeout = timeout
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
-
-        async def post(self, url: str, json: Dict[str, Any] = None, **kwargs):
-            class Resp:
-                status_code = 200
-
-                def raise_for_status(self):
-                    pass
-
-                def json(self):
-                    return {
-                        "response": json_mod.dumps(
-                            {
-                                "pathogen": "Alternaria solani (Early Blight)",
-                                "confidence": 0.86,
-                                "verified_treatment": "Spray Mancozeb (0.2%) twice at 15 days interval [doc_7].",
-                                "safe_dosages": [
-                                    {
-                                        "chemical_name": "Mancozeb",
-                                        "dosage": "0.2",
-                                        "unit": "%",
-                                        "max_frequency": "Twice at 15 days interval",
-                                        "pre_harvest_interval_days": 7,
-                                    }
-                                ],
-                                "organic_recommendations": ["Apply Pseudomonas fluorescens [doc_8]."],
-                                "preventive_measures": ["Remove infected plant debris [doc_7]."],
-                                "disclaimer": "Local fallback grounded in TNAU manual.",
-                                "is_verified": True,
-                            }
-                        )
-                    }
-
-            import json as json_mod
-            return Resp()
-
-    monkeypatch.setattr(rag_guardrail, "OLLAMA_ENABLED", True)
-    monkeypatch.setenv("OLLAMA_ENABLED", "true")
-    monkeypatch.setattr(rag_guardrail, "query_extension_context_scored", mock_retrieval)
-    monkeypatch.setattr(rag_guardrail._client.aio.models, "generate_content", mock_gemini_503)
-    monkeypatch.setattr(httpx, "AsyncClient", MockOllamaClient)
-
-    start_time = time.perf_counter()
-    result = asyncio.run(
-        apply_guardrail(
-            image_bytes=SAMPLE_JPEG_BYTES,
-            mime_type="image/jpeg",
-            crop_type="Tomato",
-            farmer_comment="concentric rings on leaves",
-        )
-    )
-    elapsed = time.perf_counter() - start_time
-
-    assert elapsed <= MAX_FAILOVER_SECONDS, f"Expected fallback within {MAX_FAILOVER_SECONDS}s, took {elapsed:.2f}s"
-    assert result.degraded is True
-    assert result.served_by == "secondary_local"
-    assert result.is_verified is True
-    assert "Mancozeb" in result.verified_treatment
-
-
 def test_network_kill_503_injection_fallback_to_layer3_within_3s(monkeypatch):
-    """Mock a Gemini 503 error AND local Ollama network kill; assert fallback to Layer 3
+    """Mock a Gemini 503 error and direct extractive fallback; assert fallback to Layer 3
     (`extractive_rag`) completes within 8 seconds with `degraded=True`."""
 
     async def mock_retrieval(*args, **kwargs):
@@ -187,12 +109,8 @@ def test_network_kill_503_injection_fallback_to_layer3_within_3s(monkeypatch):
     async def mock_gemini_503(*args, **kwargs):
         raise Gemini503OutageError("503 Service Unavailable — network kill")
 
-    async def mock_ollama_network_kill(*args, **kwargs):
-        raise httpx.ConnectError("Connection refused: Ollama not running on 127.0.0.1:11434")
-
     monkeypatch.setattr(rag_guardrail, "query_extension_context_scored", mock_retrieval)
     monkeypatch.setattr(rag_guardrail._client.aio.models, "generate_content", mock_gemini_503)
-    monkeypatch.setattr(rag_guardrail, "call_ollama_secondary", mock_ollama_network_kill)
 
     start_time = time.perf_counter()
     result = asyncio.run(
@@ -244,15 +162,11 @@ def test_circuit_breaker_trigger_3_failing_requests_skip_gemini_during_cooldown(
         gemini_call_count += 1
         raise Gemini503OutageError("503 Service Unavailable")
 
-    async def mock_ollama_offline(*args, **kwargs):
-        raise httpx.ConnectError("Ollama offline")
-
     # Configure 0 retries per request so each failing request represents 1 Gemini 503 failure,
     # directly testing 3 consecutive failing requests tripping the breaker on the 3rd request.
     monkeypatch.setattr(rag_guardrail.settings, "GEMINI_MAX_RETRIES", 0)
     monkeypatch.setattr(rag_guardrail, "query_extension_context_scored", mock_retrieval)
     monkeypatch.setattr(rag_guardrail._client.aio.models, "generate_content", mock_gemini_503)
-    monkeypatch.setattr(rag_guardrail, "call_ollama_secondary", mock_ollama_offline)
 
     # Send 3 failing requests (each with distinct query/bytes to bypass Layer 0 cache)
     for i in range(1, 4):
@@ -261,7 +175,7 @@ def test_circuit_breaker_trigger_3_failing_requests_skip_gemini_during_cooldown(
                 image_bytes=SAMPLE_JPEG_BYTES + bytes([i]),
                 mime_type="image/jpeg",
                 crop_type="Tomato",
-                farmer_comment=f"failing request {i}",
+                farmer_comment=f"early blight failing request {i}",
             )
         )
         assert resp.degraded is True
@@ -281,7 +195,7 @@ def test_circuit_breaker_trigger_3_failing_requests_skip_gemini_during_cooldown(
                 image_bytes=SAMPLE_JPEG_BYTES + bytes([int(offset)]),
                 mime_type="image/jpeg",
                 crop_type="Tomato",
-                farmer_comment=f"cooldown request at {offset}s",
+                farmer_comment=f"early blight cooldown request at {offset}s",
             )
         )
         assert subsequent_resp.degraded is True
@@ -304,12 +218,8 @@ def test_refusal_fallback_empty_retrieval_and_api_outage_returns_kisan_call_cent
     async def mock_gemini_outage(*args, **kwargs):
         raise Gemini503OutageError("503 Service Unavailable — total API outage")
 
-    async def mock_ollama_outage(*args, **kwargs):
-        raise httpx.ConnectError("Ollama offline")
-
     monkeypatch.setattr(rag_guardrail, "query_extension_context_scored", empty_retrieval)
     monkeypatch.setattr(rag_guardrail._client.aio.models, "generate_content", mock_gemini_outage)
-    monkeypatch.setattr(rag_guardrail, "call_ollama_secondary", mock_ollama_outage)
 
     # 1. Direct pipeline verification
     direct_res = asyncio.run(

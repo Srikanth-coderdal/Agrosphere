@@ -23,9 +23,17 @@ export interface WeatherSummary {
 export type ServedByLayer =
   | "cache"
   | "gemini"
-  | "secondary_local"
   | "extractive_rag"
   | "refusal";
+
+export interface SourceCitation {
+  chunk_id: string;
+  doc_id: string;
+  source_pdf: string;
+  page: number | null;
+  snippet: string;
+  score: number;
+}
 
 /** Mirrors backend/schemas/diagnostic.py -> VerifiedDiagnosticResponse */
 export interface ScanResponse {
@@ -40,7 +48,15 @@ export interface ScanResponse {
   served_by: ServedByLayer;
   degraded: boolean;
   is_refusal?: boolean;
-  citations?: string[];
+  citations?: SourceCitation[];
+  original_query?: string;
+  response_language?: "en" | "ta";
+  pipeline_stage?: string;
+  stage_reached?: string;
+  model_used?: string | null;
+  guardrail_passed?: boolean;
+  fallback_used?: boolean;
+  generation_mode?: "gemini" | "extractive_fallback" | "refusal" | "cache";
   weather_summary?: WeatherSummary | null;
   stored_upload_id?: string | null;
 }

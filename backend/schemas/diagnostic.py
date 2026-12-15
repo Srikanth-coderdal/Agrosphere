@@ -9,6 +9,11 @@ class DiagnosticRequest(BaseModel):
     image: Optional[str] = Field(None, description="Base64 or URL (if used in JSON endpoints)")
     farmer_comment: Optional[str] = Field(None, description="Optional farmer observations.")
 
+
+class ChatRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=2000)
+    crop_type: str = Field(default="Not sure", max_length=100)
+
 class SafeDosage(BaseModel):
     chemical_name: str = Field(..., description="Name of the active ingredient or product.")
     dosage: str = Field(..., description="Safe dosage instructions.")
@@ -24,7 +29,6 @@ class WeatherSummary(BaseModel):
 ServedByLayer = Literal[
     "cache",
     "gemini",
-    "secondary_local",
     "extractive_rag",
     "refusal",
 ]
@@ -44,6 +48,15 @@ class DiagnosticTransparency(BaseModel):
     dosages_replaced: bool = False
 
 
+class SourceCitation(BaseModel):
+    chunk_id: str
+    doc_id: str = ""
+    source_pdf: str = ""
+    page: Optional[int] = None
+    snippet: str
+    score: float
+
+
 class VerifiedDiagnosticResponse(BaseModel):
     transparency: Optional[DiagnosticTransparency] = None
     pathogen: str = Field(..., description="Verified pathogen or condition label.")
@@ -56,7 +69,7 @@ class VerifiedDiagnosticResponse(BaseModel):
     is_verified: bool = Field(..., description="True if verified.")
     served_by: ServedByLayer = Field(
         default="gemini",
-        description="Layer that served this response (cache, gemini, secondary_local, extractive_rag, refusal).",
+        description="Layer that served this response (cache, gemini, extractive_rag, refusal).",
     )
     degraded: bool = Field(
         default=False,
@@ -67,10 +80,18 @@ class VerifiedDiagnosticResponse(BaseModel):
         description="True when Layer 4 honest refusal is returned.",
     )
     weather_summary: Optional[WeatherSummary] = Field(None, description="Weather & spray advisory for the scan location.")
-    citations: List[str] = Field(
+    citations: List[SourceCitation] = Field(
         default_factory=list,
-        description="Chunk IDs from retrieved TNAU context supporting claims in this response."
+        description="Retrieved source chunks supporting the response."
     )
+    original_query: str = ""
+    response_language: Literal["en", "ta"] = "en"
+    pipeline_stage: str = ""
+    stage_reached: str = ""
+    model_used: Optional[str] = None
+    guardrail_passed: bool = False
+    fallback_used: bool = False
+    generation_mode: Literal["gemini", "extractive_fallback", "refusal", "cache"] = "gemini"
     stored_upload_id: Optional[str] = Field(
         None,
         description="Generated UUID of the stored sanitized image if explicit consent_to_store=True was given; None when not retained."

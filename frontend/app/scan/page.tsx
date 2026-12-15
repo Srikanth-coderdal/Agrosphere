@@ -64,7 +64,7 @@ interface DisplayResult {
   served_by: string;
   degraded: boolean;
   is_refusal: boolean;
-  citations: string[];
+  citations: NonNullable<ScanResponse["citations"]>;
   weather_summary?: {
     temperature: string;
     rain_chance: string;
@@ -88,7 +88,7 @@ function toDisplayResult(raw: ScanResponse & { transparency?: DiagnosticTranspar
       : "Diseased / Infected",
     disease_name: raw.pathogen,
     // API returns 0.0–1.0; render as 0–100
-    confidence_score: Math.round(raw.confidence * 100),
+    confidence_score: isRefusal ? 0 : Math.round(raw.confidence * 100),
     verified_treatment: raw.verified_treatment,
     safe_dosages: raw.safe_dosages || [],
     organic_recommendations: raw.organic_recommendations || [],
@@ -571,9 +571,7 @@ export default function ScanPage() {
           )}
 
           {scanResult && badge && (() => {
-            const isDegradedDiagnosis =
-              scanResult.served_by === "extractive_rag" ||
-              scanResult.served_by === "secondary_local";
+            const isDegradedDiagnosis = scanResult.served_by === "extractive_rag";
 
             return (
               <div className="flex flex-col gap-5">
@@ -586,7 +584,7 @@ export default function ScanPage() {
                   language={language}
                 />
 
-                {/* ── Status badge (hidden for degraded extractive_rag / secondary_local) ── */}
+                {/* ── Status badge (hidden for degraded extractive_rag) ── */}
                 {!isDegradedDiagnosis && (
                   <div
                     className="flex items-center justify-between rounded-2xl border px-5 py-4 shadow-sm"
@@ -631,7 +629,7 @@ export default function ScanPage() {
                       Possible match from the manual, based on your notes. This is not a diagnosis of your photo.
                     </p>
                   )}
-                  {/* Confidence bar (hidden for degraded extractive_rag / secondary_local) */}
+                  {/* Confidence bar (hidden for degraded extractive_rag) */}
                   {!isDegradedDiagnosis && (
                     <div className="mt-1 flex items-center gap-3">
                       <div className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-slate-200">

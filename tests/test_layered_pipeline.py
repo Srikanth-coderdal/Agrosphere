@@ -2,10 +2,9 @@
 Phase 2 Task 1 Verification Suite: Layered Answer Pipeline (tests/test_layered_pipeline.py).
 
 Verifies:
-- Every response includes `served_by` (cache, gemini, secondary_local, extractive_rag, refusal) and `degraded` (bool).
+- Every response includes `served_by` (cache, gemini, extractive_rag, refusal) and `degraded` (bool).
 - Layer 0 (Cache): Exact and semantic caching across (crop, disease, language, weather_band) with 0 API calls or model compute.
 - Layer 1 (Gemini Primary): 8–10s timeout, up to 2 retries with jittered exponential backoff, honoring Retry-After header.
-- Layer 2 (Low-Memory Local Fallback): Targets Ollama `qwen2.5-coder:1.5b` (configurable via .env), sets `num_ctx: 2048`, receives the same retrieved RAG context, and fails over within 5s to Layer 3 if unavailable.
 - Layer 3 (Deterministic Extractive Answer - No LLM): Assembles diagnosis from top retrieved chunk using template (Disease Name, Treatment & Dosage, Pre-Harvest Interval (PHI), Source Citation).
 - Layer 4 (Honest Refusal): Returns honest refusal with Kisan Call Centre (1800-180-1551) and local KVK routing when retrieval confidence < threshold or all previous layers fail.
 """
@@ -27,12 +26,9 @@ if str(BACKEND_DIR) not in sys.path:
 from schemas.diagnostic import WeatherSummary  # noqa: E402
 from services import rag_guardrail  # noqa: E402
 from services.rag_guardrail import (  # noqa: E402
-    DEFAULT_OLLAMA_MODEL,
     GEMINI_MAX_RETRIES,
     GEMINI_TIMEOUT_SECONDS,
     KISAN_CALL_CENTRE_NUMBER,
-    OLLAMA_NUM_CTX,
-    OLLAMA_TIMEOUT_SECONDS,
     apply_guardrail,
     clear_answer_cache,
 )
@@ -83,9 +79,9 @@ def test_layer0_exact_and_semantic_cache_zero_compute(monkeypatch):
     class DummyResp:
         text = json.dumps(
             {
-                "pathogen": "Alternaria solani (Early Blight)",
+                "pathogen": "Alternaria solani (Early Blight) [chunk_1]",
                 "confidence": 0.92,
-                "verified_treatment": "Spray Mancozeb 0.2% [doc_7].",
+                "verified_treatment": "Spray Mancozeb 0.2% [chunk_1].",
                 "safe_dosages": [
                     {
                         "chemical_name": "Mancozeb",
@@ -95,8 +91,8 @@ def test_layer0_exact_and_semantic_cache_zero_compute(monkeypatch):
                         "pre_harvest_interval_days": 7,
                     }
                 ],
-                "organic_recommendations": ["Apply Pseudomonas fluorescens [doc_8]."],
-                "preventive_measures": ["Remove infected debris [doc_7]."],
+                "organic_recommendations": ["Apply Pseudomonas fluorescens [chunk_2]."],
+                "preventive_measures": ["Remove infected debris [chunk_1]."],
                 "disclaimer": "Verified per TNAU Manual.",
                 "is_verified": True,
             }
@@ -126,7 +122,7 @@ def test_layer0_exact_and_semantic_cache_zero_compute(monkeypatch):
     assert retrieval_calls == 1
     assert gemini_calls == 1
 
-    # Second call (Exact match): 0 retrieval calls, 0 Gemini calls -> served_by="cache"
+    # Every call repeats retrieval and the refusal gate, including exact matches.
     second_exact = asyncio.run(
         apply_guardrail(
             image_bytes=SAMPLE_IMAGE_BYTES,
@@ -137,11 +133,11 @@ def test_layer0_exact_and_semantic_cache_zero_compute(monkeypatch):
             weather_summary=SAMPLE_WEATHER,
         )
     )
-    assert second_exact.served_by == "cache"
+    assert second_exact.served_by == "gemini"
     assert second_exact.degraded is False
-    assert second_exact.pathogen == "Alternaria solani (Early Blight)"
-    assert retrieval_calls == 1  # 0 additional retrieval/reranker compute
-    assert gemini_calls == 1     # 0 additional LLM API calls
+    assert second_exact.pathogen == "Alternaria solani (Early Blight) [chunk_1]"
+    assert retrieval_calls == 2
+    assert gemini_calls == 2
 
     # Third call (Semantic match: different phrasing of the same disease, same crop/lang/weather band)
     third_semantic = asyncio.run(
@@ -154,11 +150,11 @@ def test_layer0_exact_and_semantic_cache_zero_compute(monkeypatch):
             weather_summary=SAMPLE_WEATHER,
         )
     )
-    assert third_semantic.served_by == "cache"
+    assert third_semantic.served_by == "gemini"
     assert third_semantic.degraded is False
-    assert third_semantic.pathogen == "Alternaria solani (Early Blight)"
-    assert retrieval_calls == 1  # Still 0 additional model compute
-    assert gemini_calls == 1     # Still 0 additional API calls
+    assert third_semantic.pathogen == "Alternaria solani (Early Blight) [chunk_1]"
+    assert retrieval_calls == 3
+    assert gemini_calls == 3
 
     # Fourth call (Different weather band -> High rain instead of Low rain): must NOT hit Low-rain cache
     high_rain_weather = WeatherSummary(
@@ -177,7 +173,7 @@ def test_layer0_exact_and_semantic_cache_zero_compute(monkeypatch):
         )
     )
     assert fourth_diff_weather.served_by == "gemini"
-    assert gemini_calls == 2
+    assert gemini_calls == 4
 
 
 # ── 2. Layer 1: Gemini Timeout (8–10s), Max 2 Retries, Jittered Backoff & Retry-After ──
@@ -201,9 +197,9 @@ def test_layer1_retries_with_retry_after_header_and_succeeds(monkeypatch):
     class SuccessResp:
         text = json.dumps(
             {
-                "pathogen": "Alternaria solani",
+                "pathogen": "Alternaria solani [chunk_1]",
                 "confidence": 0.90,
-                "verified_treatment": "Spray Mancozeb 0.2% [doc_7].",
+                    "verified_treatment": "Spray Mancozeb 0.2% [chunk_1].",
                 "safe_dosages": [],
                 "organic_recommendations": [],
                 "preventive_measures": [],
@@ -247,127 +243,20 @@ def test_layer1_retries_with_retry_after_header_and_succeeds(monkeypatch):
     assert result.degraded is False
 
 
-# ── 3. Layer 2: Low-Memory Local Fallback (Ollama qwen2.5-coder:1.5b, num_ctx=2048) ──
-def test_layer2_ollama_fallback_uses_qwen_and_num_ctx_2048(monkeypatch):
-    assert DEFAULT_OLLAMA_MODEL == "qwen2.5-coder:1.5b"
-    assert OLLAMA_NUM_CTX == 2048
-    assert OLLAMA_TIMEOUT_SECONDS <= 5.0
-
-    captured_ollama_payload: Dict[str, Any] = {}
-
-    async def mock_retrieval(*args, **kwargs):
-        return SAMPLE_CHUNKS
-
-    async def failing_gemini(*args, **kwargs):
-        raise RuntimeError("Gemini API 503 Unavailable")
-
-    async def noop_sleep(_delay: float):
-        pass
-
-    class MockAsyncClient:
-        def __init__(self, timeout=None, **kwargs):
-            self.timeout = timeout
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
-
-        async def post(self, url: str, json: Dict[str, Any] = None, **kwargs):
-            captured_ollama_payload["url"] = url
-            captured_ollama_payload["json"] = json
-            captured_ollama_payload["timeout"] = self.timeout
-
-            class Resp:
-                status_code = 200
-
-                def raise_for_status(self):
-                    pass
-
-                def json(self):
-                    return {
-                        "response": json_module.dumps(
-                            {
-                                "pathogen": "Alternaria solani (Early Blight)",
-                                "confidence": 0.85,
-                                "verified_treatment": "Spray Mancozeb (0.2%) twice at 15 days interval [doc_7].",
-                                "safe_dosages": [
-                                    {
-                                        "chemical_name": "Mancozeb",
-                                        "dosage": "0.2",
-                                        "unit": "%",
-                                        "max_frequency": "Twice at 15 days interval",
-                                        "pre_harvest_interval_days": 7,
-                                    },
-                                    {
-                                        "chemical_name": "UngroundedFakeChem",
-                                        "dosage": "99",
-                                        "unit": "L",
-                                        "max_frequency": "Daily",
-                                        "pre_harvest_interval_days": 1,
-                                    },
-                                ],
-                                "organic_recommendations": ["Pseudomonas fluorescens [doc_8]"],
-                                "preventive_measures": ["Remove infected debris [doc_7]"],
-                                "disclaimer": "Local fallback grounded in TNAU context.",
-                                "is_verified": True,
-                            }
-                        )
-                    }
-
-            import json as json_module
-            return Resp()
-
-    monkeypatch.setattr(rag_guardrail, "OLLAMA_ENABLED", True)
-    monkeypatch.setenv("OLLAMA_ENABLED", "true")
-    monkeypatch.setattr(asyncio, "sleep", noop_sleep)
-    monkeypatch.setattr(rag_guardrail, "query_extension_context_scored", mock_retrieval)
-    monkeypatch.setattr(rag_guardrail._client.aio.models, "generate_content", failing_gemini)
-    monkeypatch.setattr(httpx, "AsyncClient", MockAsyncClient)
-
-    result = asyncio.run(
-        apply_guardrail(
-            image_bytes=SAMPLE_IMAGE_BYTES,
-            mime_type="image/jpeg",
-            crop_type="Tomato",
-            farmer_comment="concentric rings on leaves",
-        )
-    )
-
-    assert result.served_by == "secondary_local"
-    assert result.degraded is True
-    assert result.is_verified is True
-    # Verify Ollama model, num_ctx=2048, timeout <= 5s, and shared RAG context
-    sent_json = captured_ollama_payload["json"]
-    assert sent_json["model"] == "qwen2.5-coder:1.5b"
-    assert sent_json["options"]["num_ctx"] == 2048
-    assert getattr(captured_ollama_payload["timeout"], "read", captured_ollama_payload["timeout"]) <= 5.0
-    assert "[doc_7]" in sent_json["prompt"]
-    assert "Alternaria solani" in sent_json["prompt"]
-    # Verify chemical hallucination stripping still protects Layer 2 output
-    assert len(result.safe_dosages) == 1
-    assert result.safe_dosages[0].chemical_name == "Mancozeb"
-
-
 # ── 4. Layer 3: Deterministic Extractive Answer (No LLM) on Layer 1 + 2 Failure ──
-def test_layer3_deterministic_extractive_rag_when_gemini_and_ollama_fail(monkeypatch):
+def test_layer3_deterministic_extractive_rag_when_gemini_fails(monkeypatch):
     async def mock_retrieval(*args, **kwargs):
         return SAMPLE_CHUNKS
 
     async def failing_gemini(*args, **kwargs):
         raise RuntimeError("Gemini primary unreachable")
 
-    async def failing_ollama(*args, **kwargs):
-        raise httpx.ConnectError("Ollama is not running on port 11434")
-
     async def noop_sleep(_delay: float):
         pass
 
     monkeypatch.setattr(asyncio, "sleep", noop_sleep)
     monkeypatch.setattr(rag_guardrail, "query_extension_context_scored", mock_retrieval)
     monkeypatch.setattr(rag_guardrail._client.aio.models, "generate_content", failing_gemini)
-    monkeypatch.setattr(rag_guardrail, "call_ollama_secondary", failing_ollama)
 
     result = asyncio.run(
         apply_guardrail(
@@ -387,8 +276,8 @@ def test_layer3_deterministic_extractive_rag_when_gemini_and_ollama_fail(monkeyp
     assert "Treatment & Dosage:" in result.verified_treatment
     assert "Pre-Harvest Interval (PHI):" in result.verified_treatment
     assert "Source Citation:" in result.verified_treatment
-    assert "[doc_7]" in result.verified_treatment
-    assert "doc_7" in result.citations
+    assert "[chunk_1]" in result.verified_treatment
+    assert result.citations[0].chunk_id == "chunk_1"
     # Grounded dosages extracted deterministically from top chunk
     chem_names = [d.chemical_name for d in result.safe_dosages]
     assert "Mancozeb" in chem_names
@@ -496,9 +385,9 @@ def test_quota_ledger_sqlite_persistence_and_85_percent_diversion(monkeypatch):
     class MultimodalResp:
         text = json.dumps(
             {
-                "pathogen": "Alternaria solani (Early Blight)",
+                "pathogen": "Alternaria solani (Early Blight) [chunk_1]",
                 "confidence": 0.93,
-                "verified_treatment": "Spray Mancozeb 0.2% [doc_7].",
+                "verified_treatment": "Spray Mancozeb 0.2% [chunk_1].",
                 "safe_dosages": [],
                 "organic_recommendations": [],
                 "preventive_measures": [],
@@ -602,9 +491,9 @@ def test_heavy_request_semaphore_limits_concurrency_to_3(monkeypatch):
     class QuickResp:
         text = json.dumps(
             {
-                "pathogen": "Alternaria solani",
+                "pathogen": "Alternaria solani [chunk_1]",
                 "confidence": 0.91,
-                "verified_treatment": "Spray Mancozeb 0.2% [doc_7].",
+                "verified_treatment": "Spray Mancozeb 0.2% [chunk_1].",
                 "safe_dosages": [],
                 "organic_recommendations": [],
                 "preventive_measures": [],
@@ -663,9 +552,6 @@ def test_circuit_breaker_trips_after_3_errors_diverts_for_60s_and_probes(monkeyp
         gemini_calls += 1
         raise Gemini503Error()
 
-    async def failing_ollama(*args, **kwargs):
-        raise httpx.ConnectError("Ollama offline")
-
     async def noop_sleep(_delay: float):
         pass
 
@@ -675,7 +561,6 @@ def test_circuit_breaker_trips_after_3_errors_diverts_for_60s_and_probes(monkeyp
     monkeypatch.setattr(asyncio, "sleep", noop_sleep)
     monkeypatch.setattr(rag_guardrail, "query_extension_context_scored", mock_retrieval)
     monkeypatch.setattr(rag_guardrail._client.aio.models, "generate_content", failing_503_gemini)
-    monkeypatch.setattr(rag_guardrail, "call_ollama_secondary", failing_ollama)
 
     # 1st request: Gemini attempts 3 times (initial + 2 retries), all 503 -> trips circuit breaker!
     resp1 = asyncio.run(
@@ -683,7 +568,7 @@ def test_circuit_breaker_trips_after_3_errors_diverts_for_60s_and_probes(monkeyp
             image_bytes=SAMPLE_IMAGE_BYTES,
             mime_type="image/jpeg",
             crop_type="Tomato",
-            farmer_comment="query 1",
+            farmer_comment="early blight query 1",
         )
     )
     assert gemini_calls == 3
@@ -700,7 +585,7 @@ def test_circuit_breaker_trips_after_3_errors_diverts_for_60s_and_probes(monkeyp
             image_bytes=SAMPLE_IMAGE_BYTES,
             mime_type="image/jpeg",
             crop_type="Tomato",
-            farmer_comment="query during cooldown",
+            farmer_comment="early blight query during cooldown",
         )
     )
     assert gemini_calls == 3  # 0 new Gemini calls while circuit is OPEN
@@ -722,9 +607,9 @@ def test_circuit_breaker_trips_after_3_errors_diverts_for_60s_and_probes(monkeyp
     class ProbeSuccessResp:
         text = json.dumps(
             {
-                "pathogen": "Alternaria solani (Early Blight)",
+                "pathogen": "Alternaria solani (Early Blight) [chunk_1]",
                 "confidence": 0.94,
-                "verified_treatment": "Spray Mancozeb 0.2% [doc_7].",
+                "verified_treatment": "Spray Mancozeb 0.2% [chunk_1].",
                 "safe_dosages": [],
                 "organic_recommendations": [],
                 "preventive_measures": [],
@@ -745,7 +630,7 @@ def test_circuit_breaker_trips_after_3_errors_diverts_for_60s_and_probes(monkeyp
             image_bytes=SAMPLE_IMAGE_BYTES,
             mime_type="image/jpeg",
             crop_type="Tomato",
-            farmer_comment="probe after 60s",
+            farmer_comment="early blight probe after 60s",
         )
     )
     assert gemini_calls == 4  # Exactly 1 probe request sent
@@ -848,8 +733,4 @@ def test_task4_ui_degraded_status_banner_display():
     # Verify DegradedStatusBanner detects `degraded` and displays prominent fallback layer text
     assert 'data-testid="degraded-status-banner"' in banner_src
     assert "Generated via offline extractive backup" in banner_src
-    assert "Generated via local fallback model" in banner_src
     assert "extractive_rag" in banner_src
-    assert "secondary_local" in banner_src
-
-

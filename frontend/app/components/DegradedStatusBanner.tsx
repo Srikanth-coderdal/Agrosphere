@@ -23,21 +23,11 @@ const FALLBACK_LAYER_META: Record<string, LayerBannerMeta> = {
     headline: "Generated via offline extractive backup",
     headlineTa: "ஆஃப்லைன் பிரித்தெடுக்கும் காப்புப்பிரதி மூலம் உருவாக்கப்பட்டது (Generated via offline extractive backup)",
     description:
-      "Primary cloud AI and local LLM were unreachable. This diagnosis was assembled deterministically from verified TNAU agronomic manual chunks with zero LLM hallucination risk.",
+      "Primary cloud AI was unavailable. This diagnosis was assembled from verified TNAU agronomic manual chunks.",
     descriptionTa:
       "முதன்மை கிளவுட் AI தற்காலிகமாகக் கிடைக்கவில்லை. தமிழ்நாடு வேளாண்மைப் பல்கலைக்கழக (TNAU) கையேட்டிலிருந்து நேரடியாகப் பிரித்தெடுக்கப்பட்ட பாதுகாப்பான தீர்வு வழங்கப்பட்டுள்ளது.",
-    layerTag: "Layer 3 · Extractive RAG",
+    layerTag: "Stage 4 · Extractive RAG",
     icon: "📚",
-  },
-  secondary_local: {
-    headline: "Generated via local fallback model (Ollama qwen2.5-coder:1.5b)",
-    headlineTa: "உள்ளூர் மாற்று AI மாதிரி மூலம் உருவாக்கப்பட்டது (Generated via local fallback model)",
-    description:
-      "Primary cloud AI timed out or was rate-limited. Response generated locally via low-memory Ollama fallback grounded in TNAU manual context.",
-    descriptionTa:
-      "முதன்மை கிளவுட் AI தாமதமானதால், உள்ளூர் குறைந்த-நினைவக AI (Ollama) மற்றும் TNAU கையேடு மூலம் இந்தப் பதில் உருவாக்கப்பட்டது.",
-    layerTag: "Layer 2 · Secondary Local",
-    icon: "🖥️",
   },
   refusal: {
     headline: "Safety Guardrail Refusal — Expert Consultation Recommended",
@@ -46,7 +36,7 @@ const FALLBACK_LAYER_META: Record<string, LayerBannerMeta> = {
       "Verified manual confidence was below the safety threshold or all diagnostic layers were unavailable. Please call Kisan Call Centre (1800-180-1551) or visit your local KVK.",
     descriptionTa:
       "பாதுகாப்பான அளவை உறுதிப்படுத்த முடியாததால், கிசான் கால் சென்டர் (1800-180-1551) அல்லது அருகிலுள்ள KVK மையத்தைத் தொடர்பு கொள்ளவும்.",
-    layerTag: "Layer 4 · Honest Refusal",
+    layerTag: "Stage 2 · Safety Refusal",
     icon: "🛡️",
   },
 };
@@ -89,10 +79,10 @@ export default function DegradedStatusBanner({
             {isCache
               ? isTa
                 ? "சரிபார்க்கப்பட்ட தற்காலிக சேமிப்பிலிருந்து உடனடியாக வழங்கப்பட்டது (Instant Verified Cache)"
-                : "Served instantly from verified Layer 0 cache"
+                : "Served instantly from verified cache"
               : isTa
               ? "முதன்மை AI மூலம் சரிபார்க்கப்பட்டது (Primary Cloud AI)"
-              : "Generated via primary cloud AI (Layer 1 · Gemini)"}
+              : "Generated via grounded cloud AI (Stage 3 · Gemini)"}
           </span>
         </div>
         <span className="rounded-lg bg-emerald-200/70 px-2.5 py-1 font-mono text-[11px] font-bold text-emerald-950">

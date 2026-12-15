@@ -23,7 +23,7 @@ from database import Base, engine, get_db
 from models import user as _user_model  # noqa: F401 — registers User, RevokedToken, ConsentedUpload tables
 from models.user import ConsentedUpload, User
 from routers import auth, irrigation, urban_gardening, yield_estimator
-from schemas.diagnostic import VerifiedDiagnosticResponse, WeatherSummary
+from schemas.diagnostic import ChatRequest, VerifiedDiagnosticResponse, WeatherSummary
 from services.auth_service import get_current_user
 from services.ensemble_service import get_local_classifier
 from services.extension_db import load_retrieval_resources
@@ -84,8 +84,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.ALLOWED_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "X-Requested-With"],
 )
 
 # ── Routers ───────────────────────────────────────────────────────────────────
@@ -106,6 +106,15 @@ async def health_check():
 
 
 # ── Crop Disease Scanner ──────────────────────────────────────────────────────
+@app.post("/api/chat", response_model=VerifiedDiagnosticResponse, tags=["Agricultural Advisory"])
+async def chat_advisory(request: ChatRequest, current_user: User = Depends(get_current_user)):
+    """Text advisories use the same retrieval gate and grounding audit as scans."""
+    return await apply_guardrail(
+        image_bytes=b"", mime_type="text/plain", crop_type=request.crop_type,
+        farmer_comment=request.query, is_essential=False,
+    )
+
+
 @app.get("/api/ready", tags=["System"])
 async def readiness_check():
     ready = getattr(app.state, "retrieval_ready", False)

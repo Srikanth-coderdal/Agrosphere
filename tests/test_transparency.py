@@ -37,7 +37,7 @@ def grounded(layer="gemini", dosages=None, chunks=CHUNKS):
     )
 
 
-@pytest.mark.parametrize("layer", ["gemini", "secondary_local", "extractive_rag", "refusal", "cache"])
+@pytest.mark.parametrize("layer", ["gemini", "extractive_rag", "refusal", "cache"])
 def test_transparency_present_in_every_layer(layer):
     if layer == "extractive_rag":
         result = guardrail.build_extractive_rag_answer("Tomato", None, CHUNKS)

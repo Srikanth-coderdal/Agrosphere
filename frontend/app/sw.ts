@@ -9,7 +9,7 @@ declare const self: ServiceWorkerGlobalScope & {
 };
 
 const APP_SHELL_ROUTES = ["/", "/scan", "/irrigation", "/yield-estimator", "/urban", "/login", "/signup"];
-const APP_SHELL_CACHE = "agrosphere-app-shell-v1";
+const APP_SHELL_CACHE = "agrosphere-app-shell-v2";
 
 const serwist = new Serwist({
   precacheEntries: self.__SW_MANIFEST,

@@ -544,7 +544,7 @@ class GeminiCircuitBreaker:
                     self.probe_in_flight = False
                     logger.warning(
                         "Circuit breaker TRIPPED (OPEN) after %d consecutive 429/503 errors from Gemini. "
-                        "Diverting traffic to Layer 2/Layer 3 for %.1fs.",
+                        "Diverting traffic to Stage 4 Extractive RAG for %.1fs.",
                         self.consecutive_failures,
                         self.cooldown_seconds,
                     )

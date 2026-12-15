@@ -25,7 +25,7 @@ from schemas.diagnostic import (
     VerifiedDiagnosticResponse,
     WeatherSummary,
 )
-from services.extension_db import query_extension_context_scored
+from services.extension_db import query_extension_context_scored, normalize_query
 from services.quota_manager import (
     HEAVY_REQUEST_SEMAPHORE,
     circuit_breaker,
@@ -49,15 +49,12 @@ GEMINI_TIMEOUT_SECONDS: float = float(getattr(settings, "GEMINI_TIMEOUT_SECONDS"
 GEMINI_MAX_RETRIES: int = int(getattr(settings, "GEMINI_MAX_RETRIES", 2))
 MAX_SINGLE_WAIT_SECONDS: float = 3.0
 LAYER1_TOTAL_BUDGET_SECONDS: float = 12.0
+PER_MODEL_ATTEMPT_TIMEOUT_SECONDS: float = 3.0
+PER_MODEL_TOTAL_BUDGET_SECONDS: float = 4.0
 
-# Combined fallback deadline budget across Layers 1 + 2
+# Deadline budget for Gemini before extractive fallback
 FALLBACK_TOTAL_DEADLINE_SECONDS: float = float(getattr(settings, "FALLBACK_TOTAL_DEADLINE_SECONDS", 15.0))
 
-# Layer 2 (Ollama Low-RAM Fallback) configuration: qwen2.5-coder:1.5b, num_ctx=2048, 5s timeout
-DEFAULT_OLLAMA_MODEL = "qwen2.5-coder:1.5b"
-OLLAMA_NUM_CTX = 2048
-OLLAMA_TIMEOUT_SECONDS: float = float(getattr(settings, "OLLAMA_TIMEOUT_SECONDS", 5.0))
-OLLAMA_ENABLED: bool = getattr(settings, "OLLAMA_ENABLED", False)
 
 # Layer 0 (Cache) bounded size to keep RAM footprint negligible (< 1 MB)
 MAX_CACHE_ENTRIES = 256
@@ -67,14 +64,18 @@ _client = genai.Client(api_key=settings.GEMINI_API_KEY or "unconfigured-key")
 
 
 def _configured_gemini_model_chain() -> List[str]:
-    """Resolve the configured model chain while honoring legacy GEMINI_MODEL overrides."""
-    return get_gemini_model_chain()
+    """Keep fast models ahead of a configured high-demand 3.6 override."""
+    models = get_gemini_model_chain()
+    if models and models[0] == "gemini-3.6-flash" and os.getenv("GEMINI_MODEL_CHAIN") is None:
+        priority = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+        return list(dict.fromkeys(priority + models))
+    return models
 
 _BASE_PROMPT = """You are Agrosphere's Expert Agricultural Vision AI.IMPORTANT: For pre_harvest_interval_days, only output a value if the Extension Context explicitly states it. If it is not mentioned, output null. Do not estimate, infer, or use general knowledge for this field — an incorrect pre-harvest interval can cause real crop or food-safety harm.
 Analyze the image and return a JSON object.
 
 Based on the provided Extension Context, recommend verified treatments.
-If no context is provided, provide general safe advice.
+If no context is provided, refuse to answer.
 
 MULTIMODAL CONFLICT RULE: Compare the visual disease identification with the farmer's written symptoms. If there is a contradiction (e.g. image shows Late Blight but text describes 'concentric rings' which indicates Early Blight), explicitly state this discrepancy in the diagnosis and note both possibilities.
 
@@ -548,7 +549,7 @@ def get_cached_answer(
 
     if best_entry is not None:
         logger.info(
-            "Layer 0 semantic cache hit for crop=%s, query=%r (score=%.2f)",
+            "Verified cache hit for crop=%s, query=%r (score=%.2f)",
             crop_norm,
             disease_norm,
             best_score,
@@ -628,39 +629,46 @@ async def predict_crop_from_image(
     mime_type: str,
     farmer_comment: Optional[str] = None,
 ) -> str:
-    """Run the vision model first to predict the crop from the image when 'Not sure' is selected."""
-    # Divert non-essential pre-prediction call if quota > 85% or circuit breaker is tripped
-    if quota_ledger.should_divert_non_essential() or circuit_breaker.is_tripped():
-        logger.info("Diverting non-essential crop auto-detection due to quota (>85%) or open circuit breaker.")
-        return farmer_fallback_query(farmer_comment)
-
-    model_name = _configured_gemini_model_chain()[0]
-    try:
-        quota_ledger.record_call()
-        resp = await asyncio.wait_for(
-            _client.aio.models.generate_content(
-                model=model_name,
-                contents=[
-                    types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
-                    _CROP_PREDICT_PROMPT,
-                ],
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.2,
-                ),
-            ),
-            timeout=min(GEMINI_TIMEOUT_SECONDS, 9.0),
-        )
-        circuit_breaker.record_success()
-        parsed = json.loads((resp.text or "{}").strip())
-        predicted = str(parsed.get("predicted_crop", "")).strip()
-        if predicted:
-            logger.info("Vision model predicted crop for 'Not sure': %s", predicted)
-            return predicted
-    except Exception as exc:
-        circuit_breaker.record_failure(exc)
-        logger.warning("Crop prediction from image failed (%s); falling back to farmer comment.", exc)
+    """Compatibility helper: unknown crops use written observations before retrieval."""
     return farmer_fallback_query(farmer_comment)
+
+
+async def extract_visual_observations(image_bytes: bytes, mime_type: str) -> Tuple[str, str]:
+    """Identify only visible crop and symptoms; this step must never recommend treatment."""
+    prompt = (
+        'Observe the uploaded leaf image only. Return JSON with exactly two string fields: '
+        '{"crop_type":"<identified crop or Unknown>","visual_symptoms":"<concise English description of visible lesions, spots, color, blight, or pests>"}. '
+        'Do not diagnose beyond visible observations. Do not provide pesticides, treatment, dosage, '
+        'spray instructions, or any other advice. If uncertain, use crop_type Unknown and describe '
+        'only visible features, or leave visual_symptoms empty when none can be observed.'
+    )
+    last_error = None
+    for model_name in _configured_gemini_model_chain():
+        try:
+            quota_ledger.record_call()
+            response = await asyncio.wait_for(
+                _client.aio.models.generate_content(
+                    model=model_name,
+                    contents=[types.Part.from_bytes(data=image_bytes, mime_type=mime_type), prompt],
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=0.0,
+                        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+                    ),
+                ),
+                timeout=min(PER_MODEL_ATTEMPT_TIMEOUT_SECONDS, GEMINI_TIMEOUT_SECONDS),
+            )
+            parsed = json.loads((response.text or "{}").strip())
+            crop = str(parsed.get("crop_type", "Unknown")).strip()
+            symptoms = str(parsed.get("visual_symptoms", "")).strip()
+            if not crop or crop.lower() in {"unknown", "unknown crop", "not sure"}:
+                crop = "Unknown"
+            return crop[:100], symptoms[:500]
+        except Exception as exc:
+            last_error = exc
+            logger.info("Stage 1 visual observation unavailable (%s)", type(exc).__name__)
+    logger.info("Stage 1 visual observation failed across models (%s)", type(last_error).__name__ if last_error else "no models")
+    return "Unknown", ""
 
 
 def farmer_fallback_query(farmer_comment: Optional[str] = None) -> str:
@@ -723,7 +731,7 @@ def _public_evidence_text(value: str) -> str:
     # Boundaries prevent a unit inside a longer path from exempting that path.
     value = re.sub(
         r"(?P<dosage>(?<![\w./\\])(?:\d+(?:\.\d+)?\s*)?"
-        r"(?:mg|g|kg|ml|l)\s*/\s*(?:l|litres?|liters?|kg|g|ha|acres?)(?![\w/\\]|\.\w))"
+        r"(?:mg|g|kg|ml|l)\s*/\s*(?:l|lit|litres?|liters?|kg|g|ha|acres?)(?![\w/\\]|\.\w))"
         r"|(?:[A-Za-z]:[\\/]|\\\\|file://|(?<!\w)/|\.{1,2}[\\/])[^\s]+"
         r"|\b[\w.-]+[\\/][\w.\\/-]+"
         r"|\b[\w.-]+\.(?:py|pdf|txt|json|csv|db|env|pem|key)\b",
@@ -748,6 +756,102 @@ def _build_transparency(
         chemicals_stripped=chemicals_stripped,
         dosages_replaced=dosages_replaced,
     )
+
+
+def _canonical_chunks(scored_chunks):
+    """Assign citation IDs once, including for legacy tuple based retrieval mocks."""
+    from services.extension_db import ScoredChunk
+    return [ScoredChunk(doc_id, text, score, chunk_id=f"chunk_{index}",
+                        source_pdf=getattr(chunk, "source_pdf", ""),
+                        page=getattr(chunk, "page", None))
+            for index, chunk in enumerate(scored_chunks, 1)
+            for doc_id, text, score in [chunk]]
+
+
+def _citations(scored_chunks, cited_ids=None):
+    selected = set(cited_ids or [chunk.chunk_id for chunk in scored_chunks])
+    approved_pdfs = {"TNAU Major Diseases of Horticultural Crops Book.pdf",
+                     "MUP (insecticide) 30.09.2026.pdf",
+                     "MUP (insecticide)  30.09.2026.pdf", "AGRICULTURE.pdf"}
+    return [{"chunk_id": chunk.chunk_id, "doc_id": _public_evidence_text(chunk.doc_id),
+             "source_pdf": chunk.source_pdf if chunk.source_pdf in approved_pdfs else "Reference PDF",
+             "page": chunk.page,
+             "snippet": _public_evidence_text(chunk[1])[:300], "score": float(chunk[2])}
+            for chunk in scored_chunks if chunk.chunk_id in selected]
+
+
+_CITATION_RE = re.compile(r"\[chunk_\d+\]")
+_DOSE_RE = re.compile(r"\b\d+(?:\.\d+)?\s*(?:ml|g|kg)\s*(?:/|per)\s*(?:l|lit|litre|liter|ha|acre)\b|\b\d+(?:\.\d+)?\s*%", re.I)
+
+
+def _audit_generation(raw_result, scored_chunks):
+    """Reject unsupported citations and numeric chemical instructions before display."""
+    fields = ["pathogen", "verified_treatment", "disclaimer"]
+    fields += ["organic_recommendations", "preventive_measures", "safe_dosages"]
+    rendered = " ".join(str(raw_result.get(field, "")) for field in fields)
+    ids = {chunk.chunk_id for chunk in scored_chunks}
+    references = {match[1:-1] for match in _CITATION_RE.findall(rendered)}
+    if not references or not references <= ids:
+        raise ValueError("Grounding audit failed: missing or invalid chunk citations")
+    if not _CITATION_RE.search(str(raw_result.get("verified_treatment", ""))):
+        raise ValueError("Grounding audit failed: treatment has no citation")
+    unspecified = "Not specified in the retrieved reference documents"
+    pathogen = str(raw_result.get("pathogen", "")).strip()
+    if pathogen and unspecified not in pathogen and not _CITATION_RE.search(pathogen):
+        raise ValueError("Grounding audit failed: factual claim has no citation")
+    for statement in re.split(r"\n+", str(raw_result.get("verified_treatment", ""))):
+        statement = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", statement).strip()
+        if statement and unspecified not in statement:
+            cited_ids = {match[1:-1] for match in _CITATION_RE.findall(statement)}
+            if not cited_ids or not cited_ids <= ids:
+                raise ValueError("Grounding audit failed: factual claim has no citation")
+    for field in ("organic_recommendations", "preventive_measures"):
+        for statement in raw_result.get(field, []) or []:
+            if str(statement).strip() and not _CITATION_RE.search(str(statement)):
+                raise ValueError("Grounding audit failed: recommendation has no citation")
+    cited_text = " ".join(chunk[1] for chunk in scored_chunks if chunk.chunk_id in references).lower()
+    compact_source = re.sub(r"\s+", "", cited_text)
+    for dosage in _DOSE_RE.findall(rendered):
+        if re.sub(r"\s+", "", dosage.lower()) not in compact_source:
+            raise ValueError("Grounding audit failed: unsupported dosage")
+    for chemical in re.findall(r"\b(?:spray|apply)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)", rendered):
+        if chemical.lower() not in cited_text:
+            raise ValueError("Grounding audit failed: unsupported chemical")
+    for dose in raw_result.get("safe_dosages", []) or []:
+        if not isinstance(dose, dict):
+            raise ValueError("Grounding audit failed: malformed chemical entry")
+        name = str(dose.get("chemical_name", "")).strip()
+        if name and name.lower() not in cited_text:
+            raise ValueError("Grounding audit failed: unsupported chemical")
+        dose_text = str(dose.get("dosage", "")).strip()
+        unit_text = str(dose.get("unit", "")).strip()
+        if dose_text and re.search(r"\d", dose_text):
+            if not _numbers_found_in_windows(dose_text, _windows_around(name.lower(), cited_text)):
+                raise ValueError("Grounding audit failed: unsupported dosage")
+            if unit_text and unit_text.lower() not in cited_text:
+                raise ValueError("Grounding audit failed: unsupported dosage unit")
+        phi = dose.get("pre_harvest_interval_days")
+        if phi is not None and not re.search(rf"\b{re.escape(str(phi))}\s*days?\b", cited_text):
+            raise ValueError("Grounding audit failed: unsupported PHI")
+    return references
+
+
+def _lexically_related(normalized_query: str, scored_chunks) -> bool:
+    words = set(re.findall(r"[a-z]{3,}", normalized_query.lower()))
+    words -= {"the", "and", "for", "with", "what", "how", "please", "about",
+              "unknown", "sure", "disease", "leaf", "leaves", "plant", "crop"}
+    if not words:
+        return True
+    evidence = " ".join(chunk[1] for chunk in scored_chunks).lower()
+    return bool(words & set(re.findall(r"[a-z]{3,}", evidence)))
+
+
+def _retrieval_refusal_reason(top_score: float, scored_chunks, effective_query: str) -> Optional[str]:
+    if not scored_chunks or top_score < REFUSAL_THRESHOLD:
+        return "low_retrieval_score"
+    if not _lexically_related(effective_query, scored_chunks):
+        return "lexical_mismatch"
+    return None
 
 
 def _sanitize_and_ground_llm_result(
@@ -849,7 +953,11 @@ def _sanitize_and_ground_llm_result(
         degraded=degraded,
         is_refusal=False,
         weather_summary=weather_summary,
-        citations=citation_ids,
+        citations=_citations(_canonical_chunks(scored_chunks), citation_ids),
+        pipeline_stage="grounding_audit",
+        stage_reached="grounding_audit",
+        guardrail_passed=True,
+        generation_mode="gemini",
     )
 
 
@@ -921,6 +1029,8 @@ async def call_gemini_primary(
     is_probe: bool = False,
 ) -> VerifiedDiagnosticResponse:
     """Try the configured Gemini model chain within the shared Layer 1 deadline."""
+    if not scored_chunks or float(scored_chunks[0][2]) < REFUSAL_THRESHOLD:
+        raise ValueError("Retrieval gate must pass before Gemini synthesis")
     effective_timeout = float(
         timeout_seconds
         if timeout_seconds is not None
@@ -937,6 +1047,10 @@ async def call_gemini_primary(
     started_at = asyncio.get_running_loop().time()
     models = _configured_gemini_model_chain()
     for model_index, model_name in enumerate(models):
+        model_started = asyncio.get_running_loop().time()
+        remaining_models = len(models) - model_index
+        remaining_total = max(0.0, LAYER1_TOTAL_BUDGET_SECONDS - (model_started - started_at))
+        model_budget = min(PER_MODEL_TOTAL_BUDGET_SECONDS, remaining_total / remaining_models)
         breaker = get_circuit_breaker(model_name)
         allowed, model_probe = breaker.allow_request()
         if not allowed:
@@ -946,34 +1060,36 @@ async def call_gemini_primary(
         model_retries = 0 if model_probe or (is_probe and model_index == 0) else effective_retries
         transient_failure = False
         for attempt_idx in range(model_retries + 1):
-            time_left = LAYER1_TOTAL_BUDGET_SECONDS - (asyncio.get_running_loop().time() - started_at)
+            now = asyncio.get_running_loop().time()
+            time_left = min(LAYER1_TOTAL_BUDGET_SECONDS - (now - started_at),
+                            model_budget - (now - model_started))
             if time_left <= 0:
-                logger.warning("Layer 1 total time budget used up; failing over.")
+                logger.warning("Stage 3 Gemini model budget used up; trying the next model.")
                 break
-            attempt_timeout = min(effective_timeout, time_left)
+            attempt_timeout = min(effective_timeout, PER_MODEL_ATTEMPT_TIMEOUT_SECONDS, time_left)
 
             try:
                 quota_ledger.record_call()
                 response = await asyncio.wait_for(
                     _client.aio.models.generate_content(
                         model=model_name,
-                        contents=[
-                            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
-                            prompt,
-                        ],
+                        contents=([types.Part.from_bytes(data=image_bytes, mime_type=mime_type)]
+                                  if image_bytes else []) + [prompt],
                         config=types.GenerateContentConfig(
                             response_mime_type="application/json",
                             temperature=0.2,
+                            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
                         ),
                     ),
                     timeout=attempt_timeout,
                 )
                 raw_text = (response.text or "").strip()
                 parsed = json.loads(raw_text)
+                cited_ids = _audit_generation(parsed, _canonical_chunks(scored_chunks))
                 sanitized = _sanitize_and_ground_llm_result(
                     raw_result=parsed,
                     scored_chunks=scored_chunks,
-                    citation_ids=citation_ids,
+                    citation_ids=list(cited_ids),
                     weather_summary=weather_summary,
                     served_by="gemini",
                     degraded=False,
@@ -981,9 +1097,13 @@ async def call_gemini_primary(
                 breaker.record_success()
                 if sanitized.transparency is not None:
                     sanitized.transparency.model_used = model_name
+                sanitized.model_used = model_name
                 return sanitized
             except Exception as exc:
                 last_exc = exc
+                if isinstance(exc, ValueError) and "Grounding audit failed" in str(exc):
+                    logger.warning("Grounding audit rejected generated response")
+                    raise
                 breaker.record_failure(exc)
                 if isinstance(exc, (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException)) or is_gemini_429_or_503(exc):
                     retry_after = _extract_retry_after(exc)
@@ -1000,10 +1120,13 @@ async def call_gemini_primary(
                     logger.warning("Gemini asked for a long wait (%s s); moving to next model.", retry_after)
                     break
                 delay = _compute_backoff_delay(attempt_idx, retry_after)
-                time_left = LAYER1_TOTAL_BUDGET_SECONDS - (asyncio.get_running_loop().time() - started_at)
+                now = asyncio.get_running_loop().time()
+                time_left = min(LAYER1_TOTAL_BUDGET_SECONDS - (now - started_at),
+                                model_budget - (now - model_started))
                 if delay >= time_left:
                     break
-                logger.warning("Gemini model %s attempt failed (%s); retrying in %.2fs.", model_name, exc, delay)
+                logger.warning("Stage 3 Gemini model %s attempt failed (%s: %r); retrying in %.2fs.",
+                               model_name, type(exc).__name__, exc, delay)
                 await asyncio.sleep(delay)
 
             if LAYER1_TOTAL_BUDGET_SECONDS - (asyncio.get_running_loop().time() - started_at) <= 0:
@@ -1011,94 +1134,7 @@ async def call_gemini_primary(
         if transient_failure:
             logger.info("Moving to next Gemini model after transient failure from %s.", model_name)
 
-    raise RuntimeError(f"Layer 1 Gemini primary failed: {last_exc}") from last_exc
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# LAYER 2: Low-Memory Local Fallback (Ollama qwen2.5-coder:1.5b, num_ctx=2048, <=5s)
-# ══════════════════════════════════════════════════════════════════════════════
-
-def _extract_json_object(raw_text: str) -> Dict[str, Any]:
-    """Parse JSON from model response, stripping markdown code fences if present."""
-    cleaned = (raw_text or "").strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
-    try:
-        return json.loads(cleaned)
-    except json.JSONDecodeError:
-        match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
-        if match:
-            return json.loads(match.group(0))
-        raise
-
-
-async def call_ollama_secondary(
-    prompt: str,
-    scored_chunks: List[Tuple[str, str, float]],
-    citation_ids: List[str],
-    weather_summary: Optional[WeatherSummary] = None,
-    timeout_seconds: Optional[float] = None,
-) -> VerifiedDiagnosticResponse:
-    """Layer 2: Query local Ollama model (qwen2.5-coder:1.5b) on CPU."""
-    ollama_enabled = os.getenv(
-        "OLLAMA_ENABLED",
-        str(getattr(settings, "OLLAMA_ENABLED", OLLAMA_ENABLED)),
-    ).lower() in ("true", "1", "yes")
-    if not ollama_enabled:
-        raise RuntimeError("Ollama secondary fallback is disabled (OLLAMA_ENABLED=false).")
-
-    ollama_base_url = os.getenv(
-        "OLLAMA_BASE_URL",
-        getattr(settings, "OLLAMA_BASE_URL", "http://localhost:11434"),
-    ).rstrip("/")
-    ollama_model = os.getenv(
-        "OLLAMA_MODEL",
-        getattr(settings, "OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL),
-    ) or DEFAULT_OLLAMA_MODEL
-    num_ctx = min(
-        int(os.getenv("OLLAMA_NUM_CTX", getattr(settings, "OLLAMA_NUM_CTX", OLLAMA_NUM_CTX))),
-        OLLAMA_NUM_CTX,
-    )
-    
-    effective_timeout = float(
-        timeout_seconds
-        if timeout_seconds is not None
-        else os.getenv("OLLAMA_TIMEOUT_SECONDS", getattr(settings, "OLLAMA_TIMEOUT_SECONDS", OLLAMA_TIMEOUT_SECONDS))
-    )
-
-    payload = {
-        "model": ollama_model,
-        "prompt": prompt,
-        "stream": False,
-        "format": "json",
-        "keep_alive": "15m",  # Keep model resident in RAM
-        "options": {
-            "num_ctx": num_ctx,
-            "num_predict": 400,  # Cap output tokens for faster completion
-            "temperature": 0.1,
-        },
-    }
-
-    async def _do_ollama_request() -> Dict[str, Any]:
-        client_timeout = httpx.Timeout(effective_timeout, connect=min(effective_timeout, 5.0))
-        async with httpx.AsyncClient(timeout=client_timeout) as client:
-            resp = await client.post(f"{ollama_base_url}/api/generate", json=payload)
-            resp.raise_for_status()
-            return resp.json()
-
-    data = await asyncio.wait_for(_do_ollama_request(), timeout=effective_timeout)
-    response_text = data.get("response", "")
-    parsed = _extract_json_object(response_text if isinstance(response_text, str) else json.dumps(response_text))
-
-    return _sanitize_and_ground_llm_result(
-        raw_result=parsed,
-        scored_chunks=scored_chunks,
-        citation_ids=citation_ids,
-        weather_summary=weather_summary,
-        served_by="secondary_local",
-        degraded=True,
-    )
+    raise RuntimeError(f"Stage 3 Gemini synthesis failed: {type(last_exc).__name__}: {last_exc!r}") from last_exc
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1250,6 +1286,22 @@ def _extract_disease_name_from_chunk(
     return f"{crop_type} Disease (TNAU Manual Match)".strip()
 
 
+def _disease_heading_candidates(scored_chunks):
+    """Collect numbered disease headings across retrieved chunks in rank order."""
+    candidates = []
+    heading = re.compile(
+        r"^\d+\.\s*([A-Za-z][A-Za-z0-9\s\-/()]+?)\s*:\s*([A-Za-z][A-Za-z0-9\s.\-()]+)$"
+    )
+    for index, chunk in enumerate(scored_chunks):
+        text = chunk[1]
+        for line in _clean_chunk_text_headers(text).splitlines():
+            match = heading.match(line.strip())
+            if match:
+                title, agent = match.group(1).strip(), match.group(2).strip()
+                candidates.append((index, title, agent, f"{title} ({agent})"))
+    return candidates
+
+
 def _extract_dosages_from_chunk(
     chunk_text: str, explicit_phi: Optional[int]
 ) -> List[SafeDosage]:
@@ -1361,12 +1413,34 @@ def build_extractive_rag_answer(
     """
     if not scored_chunks:
         raise ValueError("Cannot build Layer 3 extractive answer without retrieved chunks.")
+    if float(scored_chunks[0][2]) < REFUSAL_THRESHOLD:
+        raise ValueError("Extractive fallback requires chunks that passed the refusal gate.")
 
     top_chunk_id, top_chunk_text, top_score = scored_chunks[0]
     if not top_chunk_text or not top_chunk_text.strip():
         raise ValueError("Top retrieved chunk is empty.")
 
-    citation_ids = [cid for cid, _, _ in scored_chunks]
+    scored_chunks = _canonical_chunks(scored_chunks)
+    candidates = _disease_heading_candidates(scored_chunks)
+    query_terms = set(re.findall(r"[a-z]+", (farmer_comment or "").lower()))
+    disease_terms = {"blight", "wilt", "rot", "mildew", "spot", "mosaic", "curl",
+                     "anthracnose", "rust", "smut", "scab", "canker", "die", "back"}
+    matching = [candidate for candidate in candidates
+                if set(re.findall(r"[a-z]+", candidate[1].lower())) & query_terms & disease_terms]
+    if matching:
+        # Explicit disease modifiers (late/early, etc.) outweigh shared terms such as blight;
+        # original retrieval rank breaks equal-match ties deterministically.
+        selected_index, _, _, _ = max(
+            matching,
+            key=lambda candidate: len(
+                set(re.findall(r"[a-z]+", candidate[1].lower())) & query_terms
+            ),
+        )
+        scored_chunks = [scored_chunks[selected_index]] + [
+            chunk for index, chunk in enumerate(scored_chunks) if index != selected_index
+        ]
+        top_chunk_id, top_chunk_text, top_score = scored_chunks[0]
+    citation_ids = [chunk.chunk_id for chunk in scored_chunks]
 
     cleaned_top_chunk_text = _clean_chunk_text_headers(top_chunk_text)
     effective_chunk_text = cleaned_top_chunk_text if cleaned_top_chunk_text.strip() else top_chunk_text
@@ -1390,14 +1464,19 @@ def build_extractive_rag_answer(
     ).strip()
 
     # 4. Source Citation
-    source_citation = f"[{top_chunk_id}] TNAU Major Diseases of Horticultural Crops Manual"
+    top_chunk = scored_chunks[0]
+    source_citation = f"[{top_chunk.chunk_id}] {top_chunk.source_pdf or 'Reference PDF'}, page {top_chunk.page if top_chunk.page is not None else 'unknown'}"
 
     # Assemble diagnosis using the exact required 4-field template on separate lines
+    excerpt_blocks = "\n\n".join(
+        f"[{chunk.chunk_id} | source: {chunk.source_pdf or 'Reference PDF'} | page: {chunk.page if chunk.page is not None else 'unknown'}]\n{_public_evidence_text(_clean_chunk_text_headers(chunk[1])).strip()}"
+        for chunk in scored_chunks[:3]
+    )
     templated_diagnosis = (
-        f"Disease Name: {disease_name}\n"
-        f"Treatment & Dosage: {treatment_and_dosage} [{top_chunk_id}]\n"
+        f"Disease Name: {disease_name} [{top_chunk.chunk_id}]\n"
+        f"Treatment & Dosage: {treatment_and_dosage} [{top_chunk.chunk_id}]\n"
         f"Pre-Harvest Interval (PHI): {phi_display}\n"
-        f"Source Citation: {source_citation}"
+        f"Source Citation: {source_citation}\n\n{excerpt_blocks}"
     )
 
     # Extract organic & preventive bullets deterministically if present in top chunk
@@ -1409,10 +1488,7 @@ def build_extractive_rag_answer(
     if re.search(r"neem\s+(?:cake|oil)", top_chunk_text, re.IGNORECASE):
         organic_recs.append(f"Organic amendment: Apply Neem cake / Neem oil as described in [{top_chunk_id}].")
 
-    preventive_measures: List[str] = [
-        f"Field sanitation: Remove and destroy infected plant debris [{top_chunk_id}].",
-        "Confirm chemical dosage and pre-harvest interval with your local Agriculture Extension Officer.",
-    ]
+    preventive_measures: List[str] = []
 
     return VerifiedDiagnosticResponse(
         pathogen=disease_name,
@@ -1432,7 +1508,11 @@ def build_extractive_rag_answer(
         degraded=True,
         is_refusal=False,
         weather_summary=weather_summary,
-        citations=citation_ids,
+        citations=_citations(scored_chunks),
+        pipeline_stage="extractive_fallback",
+        stage_reached="extractive_fallback",
+        fallback_used=True,
+        generation_mode="extractive_fallback",
     )
 
 
@@ -1459,7 +1539,7 @@ def build_honest_refusal(
         refusal_message = reason_override or (
             f"'{crop_label}' பயிருக்கான சரிபார்க்கப்பட்ட வேளாண் கையேட்டுத் தகவல்கள் போதுமான அளவு பொருந்தவில்லை "
             f"(நம்பகத்தன்மை: {bounded_score:.2f} < {REFUSAL_THRESHOLD}). "
-            f"இந்த அமைப்பால் பாதுகாப்பாகப் பதிலளிக்க இயலாது (Cannot answer safely). "
+            f"இந்தக் கேள்வி சரிபார்க்கப்பட்ட TNAU/PPQS வேளாண் ஆதாரத் தொகுப்புக்கு வெளியே உள்ளது; பாதுகாப்பாகப் பதிலளிக்க இயலாது. "
             f"உடனடி நிபுணர் ஆலோசனைக்கு கிசான் அழைப்பு மையத்தை (Kisan Call Centre) {KISAN_CALL_CENTRE_NUMBER} என்ற கட்டணமில்லா எண்ணில் தொடர்பு கொள்ளவும் "
             "அல்லது உங்கள் அருகிலுள்ள வேளாண் அறிவியல் நிலையத்தை (Local KVK - Krishi Vigyan Kendra) அணுகவும்."
         )
@@ -1468,7 +1548,7 @@ def build_honest_refusal(
             "அருகிலுள்ள வேளாண் அறிவியல் நிலையம் (Local KVK) அல்லது வேளாண் விரிவாக்க அதிகாரியை அணுகவும்.",
         ]
         disclaimer = (
-            f"பாதுகாப்பு மறுப்பு (Layer 4 Refusal): தவறான மருந்து அளவுகளைத் தவிர்க்க AI பதில் நிறுத்தப்பட்டுள்ளது. "
+            f"பாதுகாப்பு மறுப்பு (Stage 2 Safety Refusal): தவறான மருந்து அளவுகளைத் தவிர்க்க AI பதில் நிறுத்தப்பட்டுள்ளது. "
             f"Kisan Call Centre: {KISAN_CALL_CENTRE_NUMBER} | Local KVK."
         )
     else:
@@ -1476,7 +1556,7 @@ def build_honest_refusal(
         refusal_message = reason_override or (
             f"The system cannot answer safely for '{crop_label}' because retrieval confidence "
             f"({bounded_score:.2f}) is below the safety threshold ({REFUSAL_THRESHOLD}) or verified "
-            "diagnostic generation could not be completed. To protect your crop from unverified chemical "
+            "diagnostic generation could not be completed. This falls outside the verified TNAU/PPQS agricultural reference corpus. To protect your crop from unverified chemical "
             f"dosages, please call the Kisan Call Centre at {KISAN_CALL_CENTRE_NUMBER} (Toll-Free) "
             "or visit your local Krishi Vigyan Kendra (KVK) and consult an agricultural extension officer."
         )
@@ -1504,6 +1584,10 @@ def build_honest_refusal(
         is_refusal=True,
         weather_summary=weather_summary,
         citations=[],
+        pipeline_stage="refusal_gate",
+        stage_reached="refusal_gate",
+        fallback_used=False,
+        generation_mode="refusal",
     )
 
 
@@ -1522,11 +1606,18 @@ def _build_rag_prompt(
     system_prompt = _BASE_PROMPT_TA if (language or "en").lower() == "ta" else _BASE_PROMPT
     prompt = f"{system_prompt}\n\n"
     prompt += (
-        "CITATION RULE: Every treatment, dosage, or diagnostic claim must "
-        "cite its source chunk in square brackets, e.g. [doc_42]. If a claim "
-        "cannot be tied to a chunk ID below, do not state it.\n\n"
+        "GROUNDING RULE: Synthesize exclusively from the [chunk_N] context blocks below. "
+        "Include a [chunk_N] citation in pathogen. In verified_treatment, put a citation at the end "
+        "of every sentence or bullet. Include a citation in each item of organic_recommendations "
+        "and preventive_measures. Cite [chunk_N] immediately after every factual claim, symptom "
+        "and chemical recommendation. "
+        "Never extrapolate chemical dosage, spray interval, PHI, or crop-disease pairing. "
+        "For a requested detail absent from context, write exactly: "
+        "Not specified in the retrieved reference documents. "
+        "Answer in Tamil when response language is ta, otherwise English. Preserve English "
+        "chemical active ingredients and numerical dosage units verbatim.\n\n"
     )
-    prompt += f"Crop Type: {effective_crop_type}\n"
+    prompt += f"Crop Type: {effective_crop_type}\nResponse Language: {language}\n"
     if operational_context:
         prompt += f"Operational Context Mode: {operational_context}\n"
     if weather_summary:
@@ -1552,102 +1643,102 @@ async def apply_guardrail(
     weather_band: Optional[str] = None,
     is_essential: bool = True,
 ) -> VerifiedDiagnosticResponse:
-    """Execute the 5-Layer Resilient Answer Pipeline with Concurrency & Quota Controls:
-    - Layer 0: Exact & Semantic Cache (0 API calls, 0 model compute)
+    """Execute retrieval, refusal gate, grounded synthesis, and grounding audit:
+    - Stage 1: Normalize the query and retrieve reranked reference chunks.
     - Concurrency Gate: asyncio.Semaphore(3) to protect the 8 GB RAM budget
-    - Quota Ledger Gate: Diverts non-essential calls to Layer 0 or Layer 3 when usage > 85%
-    - Circuit Breaker Gate: Trips after 3 consecutive 429/503 errors from Gemini; diverts to Layer 2/3 for 60s before sending 1 probe request
-    - Layer 1: Gemini Primary (8–10s timeout, up to 2 retries with jittered exponential backoff + Retry-After)
-    - Layer 2: Low-Memory Local Fallback via Ollama (qwen2.5-coder:1.5b, num_ctx=2048, <=5s timeout)
-    - Layer 3: Deterministic Extractive Answer from ChromaDB/BM25 top chunk (No LLM)
-    - Layer 4: Honest Refusal with Kisan Call Centre (1800-180-1551) & local KVK routing
+    - Stage 2: Refuse unsupported queries before any synthesis call.
+    - Circuit Breaker Gate: Trips after 3 consecutive 429/503 errors from Gemini; diverts to extractive RAG for 60s before sending 1 probe request
+    - Stage 3: Synthesize from cited reference chunks with the configured Gemini chain.
+    - Stage 4: Audit citations and chemical claims, or return extractive excerpts.
     """
     computed_w_band = compute_weather_band(weather_summary, explicit_weather_band=weather_band)
     image_hash = hashlib.sha256(image_bytes).hexdigest()[:16] if image_bytes else None
-
     normalized_crop = (crop_type or "").strip()
+    original_query = f"{normalized_crop} {farmer_comment or ''}".strip()
+    query_info = normalize_query(original_query)
+    language = query_info["response_language"]
 
-    # ── LAYER 0 (Pre-check before any API or retrieval compute) ───────────────
-    cached = get_cached_answer(
-        crop_type=normalized_crop,
-        disease_or_comment=farmer_comment,
-        language=language,
-        weather_band=computed_w_band,
-        image_hash=image_hash,
-        weather_summary=weather_summary,
-    )
-    if cached is not None:
-        logger.info("Serving diagnosis from Layer 0 (Cache) for crop=%r", normalized_crop)
-        return cached
+    def trace(response):
+        response.original_query = original_query
+        response.response_language = language
+        return response
 
     # ── Concurrency Control: Max 3 concurrent heavy requests on 8 GB machine ──
     async with HEAVY_REQUEST_SEMAPHORE:
-        # Resolve "Not sure" crop selection
+        # Resolve an unknown crop from the written query, without a pre-retrieval LLM call.
         if normalized_crop.lower() in {"not sure", "not_sure", "unsure", "unknown", "general", ""}:
-            effective_crop_type = await predict_crop_from_image(
-                image_bytes=image_bytes,
-                mime_type=mime_type,
-                farmer_comment=farmer_comment,
-            )
-            # Re-check Layer 0 cache using the predicted crop
-            cached_after_predict = get_cached_answer(
-                crop_type=effective_crop_type,
-                disease_or_comment=farmer_comment,
-                language=language,
-                weather_band=computed_w_band,
-                image_hash=image_hash,
-                weather_summary=weather_summary,
-            )
-            if cached_after_predict is not None:
-                logger.info("Serving diagnosis from Layer 0 (Cache) after crop prediction=%r", effective_crop_type)
-                return cached_after_predict
+            effective_crop_type = farmer_fallback_query(farmer_comment)
         else:
             effective_crop_type = normalized_crop
+
+        retrieval_comment = farmer_comment
+        if image_bytes and (
+            effective_crop_type.strip().lower() in {"unknown", "unknown crop", "not sure", "not_sure", ""}
+            or not (farmer_comment or "").strip()
+        ):
+            observed_crop, visual_symptoms = await extract_visual_observations(image_bytes, mime_type)
+            if observed_crop != "Unknown":
+                effective_crop_type = observed_crop
+            if visual_symptoms:
+                retrieval_comment = " ".join(part for part in (farmer_comment or "", visual_symptoms) if part.strip())
 
         # Ensure bare corpus crop names (e.g. "Pepper") match corpus section headers when no comment is given
         retrieval_crop_query = effective_crop_type
         if (
-            not farmer_comment
+            not retrieval_comment
             and any(effective_crop_type.lower() == c.lower() for c in CORPUS_CROPS)
         ):
             retrieval_crop_query = f"Diseases of {effective_crop_type}"
 
         # ── Hybrid Retrieval (ChromaDB + BM25 + CrossEncoder Reranking) ───────
         try:
-            scored_chunks = await query_extension_context_scored(
-                retrieval_crop_query, farmer_comment=farmer_comment, n_results=5
-            )
+            scored_chunks = _canonical_chunks(await query_extension_context_scored(
+                retrieval_crop_query, farmer_comment=retrieval_comment, n_results=5
+            ))
         except Exception as exc:
-            logger.error("Retrieval failed unexpectedly (%s); routing to Layer 4 refusal.", exc)
-            return build_honest_refusal(
+            logger.error("Stage 1 retrieval failed (%s: %r); routing to Stage 2 refusal.", type(exc).__name__, exc)
+            return trace(build_honest_refusal(
                 crop_type=effective_crop_type,
                 top_score=0.0,
                 language=language,
                 weather_summary=weather_summary,
-            )
+            ))
 
         # ── LAYER 4 Gate: Retrieval confidence below safety threshold ─────────
         top_score = scored_chunks[0][2] if scored_chunks else 0.0
-        if not scored_chunks or top_score < REFUSAL_THRESHOLD:
+        effective_query = " ".join(part for part in (effective_crop_type, retrieval_comment or "") if part.strip())
+        refusal_reason = _retrieval_refusal_reason(top_score, scored_chunks, effective_query)
+        if refusal_reason:
+            if refusal_reason == "low_retrieval_score":
+                message = (f"No sufficiently relevant verified reference passage was retrieved "
+                           f"(score {top_score:.2f}; minimum {REFUSAL_THRESHOLD:.2f}). "
+                           f"For verified help, contact Kisan Call Centre ({KISAN_CALL_CENTRE_NUMBER}) "
+                           "or your local KVK.")
+            else:
+                message = ("The retrieved passages do not match the crop or symptoms described; "
+                           "the query falls outside the verified reference corpus. "
+                           f"For verified help, contact Kisan Call Centre ({KISAN_CALL_CENTRE_NUMBER}) "
+                           "or your local KVK.")
             logger.info(
-                "Retrieval score %.4f < %.2f for crop=%r; returning Layer 4 Honest Refusal.",
+                "Stage 2 refusal (%s), retrieval score %.4f, crop=%r.",
+                refusal_reason,
                 top_score,
-                REFUSAL_THRESHOLD,
                 effective_crop_type,
             )
-            return build_honest_refusal(
+            return trace(build_honest_refusal(
                 crop_type=effective_crop_type,
                 top_score=top_score,
                 scored_chunks=scored_chunks,
                 language=language,
                 weather_summary=weather_summary,
-            )
+                reason_override=message,
+            ))
 
         # ── Quota Ledger Diversion (>85% daily usage diverts non-essential calls to Layer 0 / Layer 3) ──
         effective_essential = bool(is_essential and bool(image_bytes))
         if (not effective_essential and quota_ledger.should_divert_non_essential()) or quota_ledger.is_quota_exhausted():
             logger.info(
-                "Quota ledger high-water mark reached; diverting request directly to Layer 3 (Extractive RAG)."
+                "Quota ledger high-water mark reached; diverting request to Stage 4 Extractive RAG."
             )
             try:
                 extractive_diverted = build_extractive_rag_answer(
@@ -1665,21 +1756,22 @@ async def apply_guardrail(
                     response=extractive_diverted,
                     image_hash=image_hash,
                 )
-                return extractive_diverted
+                return trace(extractive_diverted)
             except Exception as exc:
-                logger.error("Diverted Layer 3 extractive answer failed (%s); falling back to Layer 4.", exc)
-                return build_honest_refusal(
+                logger.error("Stage 4 extractive answer failed (%s: %r); returning Stage 2 refusal.", type(exc).__name__, exc)
+                return trace(build_honest_refusal(
                     crop_type=effective_crop_type,
                     top_score=top_score,
                     scored_chunks=scored_chunks,
                     language=language,
                     weather_summary=weather_summary,
-                )
+                ))
 
-        # Build citation-tagged RAG context shared by Layer 1 (Gemini) and Layer 2 (Ollama)
-        citation_ids = [chunk_id for chunk_id, _, _ in scored_chunks]
+        # Build citation-tagged RAG context for Gemini
+        citation_ids = [chunk.chunk_id for chunk in scored_chunks]
         context = "\n\n---\n\n".join(
-            f"[{chunk_id}] {text}" for chunk_id, text, _ in scored_chunks
+            f"[{chunk.chunk_id} | source: {chunk.source_pdf or 'Reference PDF'} | page: {chunk.page if chunk.page is not None else 'unknown'}]\n{chunk[1]}"
+            for chunk in scored_chunks
         )
         prompt = _build_rag_prompt(
             effective_crop_type=effective_crop_type,
@@ -1718,57 +1810,11 @@ async def apply_guardrail(
                     response=gemini_resp,
                     image_hash=image_hash,
                 )
-                return gemini_resp
+                return trace(gemini_resp)
             except Exception as layer1_exc:
-                logger.warning("Layer 1 (Gemini) unavailable (%s). Failing over to Layer 2 (Ollama).", layer1_exc)
+                logger.warning("Stage 3 Grounded Gemini Synthesis unavailable (%s: %r); using Stage 4 Extractive RAG Fallback.", type(layer1_exc).__name__, layer1_exc)
         else:
             logger.warning("Combined fallback deadline already consumed; skipping Gemini.")
-
-        # ── LAYER 2: Low-RAM Local Fallback (Ollama qwen2.5-coder:1.5b) ────────
-        ollama_enabled = os.getenv(
-            "OLLAMA_ENABLED",
-            str(getattr(settings, "OLLAMA_ENABLED", OLLAMA_ENABLED)),
-        ).lower() in ("true", "1", "yes")
-
-        elapsed_so_far = time.monotonic() - pipeline_start
-        remaining_budget = max(0.0, fallback_deadline - elapsed_so_far)
-
-        if ollama_enabled and remaining_budget > 0.0:
-            try:
-                effective_ollama_timeout = min(
-                    remaining_budget,
-                    float(getattr(settings, "OLLAMA_TIMEOUT_SECONDS", OLLAMA_TIMEOUT_SECONDS)),
-                )
-                ollama_resp = await call_ollama_secondary(
-                    prompt=prompt,
-                    scored_chunks=scored_chunks,
-                    citation_ids=citation_ids,
-                    weather_summary=weather_summary,
-                    timeout_seconds=effective_ollama_timeout,
-                )
-                store_cached_answer(
-                    crop_type=effective_crop_type,
-                    disease_or_comment=farmer_comment,
-                    language=language,
-                    weather_band=computed_w_band,
-                    response=ollama_resp,
-                    image_hash=image_hash,
-                )
-                return ollama_resp
-            except Exception as layer2_exc:
-                err_desc = f"{type(layer2_exc).__name__}: {layer2_exc}".strip(": ")
-                logger.warning(
-                    "Layer 2 (Ollama local fallback) unavailable or timed out (%s). Failing over to Layer 3 (Extractive RAG).",
-                    err_desc,
-                )
-        elif not ollama_enabled:
-            logger.info("Layer 2 (Ollama local fallback) is disabled (OLLAMA_ENABLED=false). Failing over to Layer 3 (Extractive RAG).")
-        else:
-            logger.warning(
-                "Combined fallback deadline exceeded (%.2fs >= %.2fs). Failing over directly to Layer 3.",
-                elapsed_so_far,
-                fallback_deadline,
-            )
 
         # ── LAYER 3: Deterministic Extractive Answer (No LLM) ─────────────────
         try:
@@ -1787,16 +1833,15 @@ async def apply_guardrail(
                 response=extractive_resp,
                 image_hash=image_hash,
             )
-            return extractive_resp
+            return trace(extractive_resp)
         except Exception as layer3_exc:
-            logger.error("Layer 3 (Extractive RAG) failed (%s). Failing over to Layer 4 (Honest Refusal).", layer3_exc)
+            logger.error("Stage 4 Extractive RAG failed (%s: %r); returning Stage 2 Safety Refusal.", type(layer3_exc).__name__, layer3_exc)
 
         # ── LAYER 4: Honest Refusal (All previous layers failed) ──────────────
-        return build_honest_refusal(
+        return trace(build_honest_refusal(
             crop_type=effective_crop_type,
             top_score=top_score,
             scored_chunks=scored_chunks,
             language=language,
             weather_summary=weather_summary,
-        )
-
+        ))

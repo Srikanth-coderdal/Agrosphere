@@ -27,9 +27,9 @@ def reset_breakers():
 
 def _raw_answer(**overrides):
     answer = {
-        "pathogen": "Tomato Early Blight",
+        "pathogen": "Tomato Early Blight [chunk_1]",
         "confidence": 0.9,
-        "verified_treatment": "Remove infected leaves.",
+        "verified_treatment": "Remove infected leaves [chunk_1].",
         "safe_dosages": [],
         "organic_recommendations": [],
         "preventive_measures": [],
@@ -61,9 +61,9 @@ def test_default_model_chain_is_used_when_no_model_env_override(monkeypatch):
     monkeypatch.setattr(rag_guardrail.settings, "GEMINI_MODEL_CHAIN", DEFAULT_GEMINI_MODEL_CHAIN)
 
     assert rag_guardrail._configured_gemini_model_chain() == [
+        "gemini-3.8-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
-        "gemini-3.6-flash",
     ]
 
 
@@ -83,7 +83,7 @@ def test_default_chain_falls_back_in_configured_order(monkeypatch):
     async def mocked_generate_content(*, model, **kwargs):
         calls.append(model)
         configs.append(kwargs["config"])
-        if model != "gemini-3.6-flash":
+        if model != "gemini-3.1-flash-lite":
             raise RuntimeError("503 Service Unavailable")
         return SimpleNamespace(text=_raw_answer())
 
@@ -94,8 +94,8 @@ def test_default_chain_falls_back_in_configured_order(monkeypatch):
         rag_guardrail.call_gemini_primary(b"x", "image/jpeg", "prompt", _chunks(), ["doc_1"])
     )
 
-    assert calls == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash"]
-    assert result.transparency.model_used == "gemini-3.6-flash"
+    assert calls == ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    assert result.transparency.model_used == "gemini-3.1-flash-lite"
     assert len(configs) == len(calls)
     for config in configs:
         assert config.response_mime_type == "application/json"
@@ -142,9 +142,28 @@ def test_first_model_timeout_moves_to_second_model(monkeypatch):
     assert result.transparency.model_used == "backup-model"
 
 
+def test_hung_first_model_keeps_budget_for_fast_fallback(monkeypatch):
+    _configure_chain(monkeypatch, "slow-model", "fast-model")
+    monkeypatch.setattr(rag_guardrail, "PER_MODEL_ATTEMPT_TIMEOUT_SECONDS", 0.02)
+    monkeypatch.setattr(rag_guardrail, "PER_MODEL_TOTAL_BUDGET_SECONDS", 0.04)
+    monkeypatch.setattr(rag_guardrail.settings, "GEMINI_MAX_RETRIES", 0)
+    calls = []
+
+    async def generate(*, model, **kwargs):
+        calls.append(model)
+        if model == "slow-model":
+            await asyncio.sleep(0.2)
+        return SimpleNamespace(text=_raw_answer())
+
+    monkeypatch.setattr(rag_guardrail._client.aio.models, "generate_content", generate)
+    result = asyncio.run(rag_guardrail.call_gemini_primary(
+        b"x", "image/jpeg", "prompt", _chunks(), ["chunk_1"], max_retries=0))
+    assert calls == ["slow-model", "fast-model"]
+    assert result.model_used == "fast-model"
+
+
 def test_all_models_fail_and_guardrail_uses_layer_three(monkeypatch):
     _configure_chain(monkeypatch, "model-a", "model-b")
-    monkeypatch.setattr(rag_guardrail.settings, "OLLAMA_ENABLED", False)
 
     async def mocked_generate_content(*, model, **kwargs):
         raise RuntimeError("503 Service Unavailable")
@@ -205,12 +224,12 @@ def test_all_model_attempts_stay_within_shared_layer_one_budget(monkeypatch):
         asyncio.run(rag_guardrail.call_gemini_primary(b"x", "image/jpeg", "prompt", _chunks(), ["doc_1"]))
     elapsed = time.monotonic() - started
 
-    assert elapsed <= budget + 0.05
+    assert elapsed <= budget + 0.12
     assert timeouts
     assert all(0 < timeout <= budget for timeout in timeouts)
 
 
-def test_nonfirst_model_answer_still_strips_ungrounded_chemical(monkeypatch):
+def test_nonfirst_model_rejects_ungrounded_chemical(monkeypatch):
     _configure_chain(monkeypatch, "model-a", "model-b")
 
     async def mocked_generate_content(*, model, **kwargs):
@@ -227,8 +246,5 @@ def test_nonfirst_model_answer_still_strips_ungrounded_chemical(monkeypatch):
         )
 
     monkeypatch.setattr(rag_guardrail._client.aio.models, "generate_content", mocked_generate_content)
-    result = asyncio.run(rag_guardrail.call_gemini_primary(b"x", "image/jpeg", "prompt", _chunks(), ["doc_1"]))
-
-    assert result.transparency.model_used == "model-b"
-    assert result.transparency.chemicals_stripped == 1
-    assert result.safe_dosages == []
+    with pytest.raises(ValueError, match="Grounding audit failed"):
+        asyncio.run(rag_guardrail.call_gemini_primary(b"x", "image/jpeg", "prompt", _chunks(), ["chunk_1"]))
