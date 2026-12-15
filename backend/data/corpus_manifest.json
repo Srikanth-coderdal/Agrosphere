@@ -1,38 +1,78 @@
 [
-  {
-    "file": "TNAU Major Diseases of Horticultural Crops Book.pdf",
-    "source_name": "TNAU Major Diseases of Horticultural Crops Book",
-    "source_type": "prose",
-    "url": null,
-    "downloaded": "2026-12-13",
-    "sha256": "25d4f6389e1af8e2aa27e9866de4376c046989e7925ee2953bbdf5cadc5bcd1e",
-    "licence_note": "Not recorded in repository",
-    "language": "en",
-    "crops": [],
-    "id_start": 0
-  },
-  {
-    "file": "MUP (insecticide)  30.09.2026.pdf",
-    "source_name": "CIBRC Major Uses of Pesticides",
-    "source_type": "table",
-    "url": "https://ppqs.gov.in/divisions/cib-rc/major-uses-of-pesticides",
-    "downloaded": "2026-12-13",
-    "sha256": "e0aaa0826d1134361ccba09ae649dbbda442ef8773c35af70e14282fe4d6ced1",
-    "licence_note": "Verify official GOI/PPQS reuse terms before redistribution",
-    "language": "en",
-    "crops": ["tamil_nadu_general"],
-    "id_start": 182
-  },
-  {
-    "file": "AGRICULTURE.pdf",
-    "source_name": "TNAU Crop Production Guide (Field Crops)",
-    "source_type": "prose",
-    "url": "https://agritech.tnau.ac.in/crop_protection/crop_prot.html",
-    "downloaded": "2026-12-13",
-    "sha256": "adbb66a8efc7bc24cb6b4afc99782519cf41d8b1ca0414c486db6627d7bc5c7f",
-    "licence_note": "TNAU Agritech Portal copyright; keep source PDF out of repository unless redistribution permission is confirmed",
-    "language": "en",
-    "crops": ["paddy", "groundnut", "cotton"],
-    "id_start": 2000
-  }
+    {
+        "file":  "TNAU Major Diseases of Horticultural Crops Book.pdf",
+        "source_name":  "TNAU Major Diseases of Horticultural Crops Book",
+        "source_type":  "prose",
+        "url":  null,
+        "downloaded":  "2026-12-13",
+        "sha256":  "25d4f6389e1af8e2aa27e9866de4376c046989e7925ee2953bbdf5cadc5bcd1e",
+        "licence_note":  "Not recorded in repository",
+        "language":  "en",
+        "crops":  [
+
+                  ],
+        "id_start":  0
+    },
+    {
+        "file":  "MUP (insecticide)  30.09.2026.pdf",
+        "source_name":  "CIBRC Major Uses of Pesticides",
+        "source_type":  "table",
+        "url":  "https://ppqs.gov.in/divisions/cib-rc/major-uses-of-pesticides",
+        "downloaded":  "2026-12-13",
+        "sha256":  "e0aaa0826d1134361ccba09ae649dbbda442ef8773c35af70e14282fe4d6ced1",
+        "licence_note":  "Verify official GOI/PPQS reuse terms before redistribution",
+        "language":  "en",
+        "crops":  [
+                      "tamil_nadu_general"
+                  ],
+        "id_start":  182
+    },
+    {
+        "file":  "AGRICULTURE.pdf",
+        "source_name":  "TNAU Crop Production Guide (Field Crops)",
+        "source_type":  "prose",
+        "url":  "https://agritech.tnau.ac.in/crop_protection/crop_prot.html",
+        "downloaded":  "2026-12-13",
+        "sha256":  "adbb66a8efc7bc24cb6b4afc99782519cf41d8b1ca0414c486db6627d7bc5c7f",
+        "licence_note":  "TNAU Agritech Portal copyright; keep source PDF out of repository unless redistribution permission is confirmed",
+        "language":  "en",
+        "crops":  [
+                      "paddy",
+                      "groundnut",
+                      "cotton"
+                  ],
+        "id_start":  2000
+    },
+    {
+        "file":  "Fungicide MUP  as on 30.09.2026.pdf",
+        "source_name":  "CIBRC Major Uses of Pesticides (Fungicides)",
+        "source_type":  "table",
+        "url":  "https://ppqs.gov.in/divisions/cib-rc/major-uses-of-pesticides",
+        "downloaded":  "2026-12-15",
+        "sha256":  "e6a539cfd2657c8dec752827d4da777e16ab3f4915bbbc88abed9248018136f4",
+        "licence_note":  "Verify official GOI/PPQS reuse terms before redistribution; keep source PDF out of public repository unless redistribution permission is confirmed",
+        "language":  "en",
+        "crops":  [
+                      "tomato",
+                      "chilli",
+                      "brinjal"
+                  ],
+        "id_start":  5000
+    },
+    {
+        "file":  "3. bio fungicides MUP as on 30.09.2026.pdf",
+        "source_name":  "CIBRC Major Uses of Pesticides (Bio-Fungicides)",
+        "source_type":  "table",
+        "url":  "https://ppqs.gov.in/divisions/cib-rc/major-uses-of-pesticides",
+        "downloaded":  "2026-12-15",
+        "sha256":  "d684bb54569bcfeb66842f5fb0d1870fa488e473f1c08d9aca4f9e8b01c5939a",
+        "licence_note":  "Verify official GOI/PPQS reuse terms before redistribution; keep source PDF out of public repository unless redistribution permission is confirmed",
+        "language":  "en",
+        "crops":  [
+                      "tomato",
+                      "chilli",
+                      "brinjal"
+                  ],
+        "id_start":  6000
+    }
 ]
