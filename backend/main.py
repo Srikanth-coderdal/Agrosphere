@@ -23,8 +23,9 @@ from database import Base, engine, get_db
 from models import user as _user_model  # noqa: F401 — registers User, RevokedToken, ConsentedUpload tables
 from models.user import ConsentedUpload, User
 from routers import auth, irrigation, urban_gardening, yield_estimator
-from schemas.diagnostic import ChatRequest, VerifiedDiagnosticResponse, WeatherSummary
+from schemas.diagnostic import ChatRequest, VerifiedDiagnosticResponse
 from services.auth_service import get_current_user
+from services.agri_apis import gather_agri_context
 from services.ensemble_service import get_local_classifier
 from services.extension_db import load_retrieval_resources
 from services.quota_manager import enforce_user_daily_scan_limit
@@ -160,45 +161,14 @@ async def scan_crop(
 
     op_context = operational_context or context_mode
 
-    weather_summary: Optional[WeatherSummary] = None
-    if latitude is not None and longitude is not None:
-        try:
-            weather_url = "https://api.open-meteo.com/v1/forecast"
-            weather_params = {
-                "latitude": round(float(latitude), 2),
-                "longitude": round(float(longitude), 2),
-                "daily": "precipitation_sum,temperature_2m_max",
-                "current": "temperature_2m",
-                "forecast_days": 3,
-                "timezone": "auto",
-            }
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                w_resp = await client.get(weather_url, params=weather_params)
-                if w_resp.status_code == 200:
-                    w_data = w_resp.json()
-                    curr_temp = w_data.get("current", {}).get("temperature_2m")
-                    if curr_temp is None:
-                        daily_temps = w_data.get("daily", {}).get("temperature_2m_max", [])
-                        curr_temp = daily_temps[0] if daily_temps else 25.0
-
-                    precip_list = w_data.get("daily", {}).get("precipitation_sum", [])
-                    precip_24h = float(precip_list[0]) if precip_list else 0.0
-
-                    if precip_24h > 2.0:
-                        spray_adv = f"⚠️ Rain forecast in next 24h ({precip_24h:.1f}mm). Postpone chemical/organic foliar spraying to prevent wash-off."
-                        rain_label = f"High ({precip_24h:.1f}mm)"
-                    else:
-                        spray_adv = f"Optimal weather for foliar spraying and treatments. Minimal rain risk in next 24h ({precip_24h:.1f}mm)."
-                        rain_label = f"Low ({precip_24h:.1f}mm)"
-
-                    weather_summary = WeatherSummary(
-                        temperature=f"{round(float(curr_temp))}°C",
-                        rain_chance=rain_label,
-                        spray_advisory=spray_adv,
-                    )
-        except Exception:
-            # Weather fetch shouldn't block the scan diagnosis
-            weather_summary = None
+    agri_context = await gather_agri_context(
+        crop_type=crop_type,
+        query_term=farmer_comment or crop_type,
+        latitude=latitude,
+        longitude=longitude,
+        language=language,
+    )
+    weather_summary = agri_context.weather_summary
 
     result = await apply_guardrail(
         image_bytes=sanitized_bytes,
@@ -208,6 +178,7 @@ async def scan_crop(
         farmer_comment=farmer_comment,
         operational_context=op_context,
         weather_summary=weather_summary,
+        agri_context=agri_context,
     )
     if stored_upload_id:
         result.stored_upload_id = stored_upload_id
